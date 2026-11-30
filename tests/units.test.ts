@@ -290,7 +290,9 @@ describe('utils', () => {
         const result = { toolCallId: 'x', toolName: 't', input: {}, output: {}, stop: true }
         expect(decide({ reply, results: [result], idle: 0, hasTools: true }, { model: 'm' })).toEqual({ action: 'end', reason: 'tool-stop' })
         expect(decide({ reply, results: [], idle: 1, hasTools: false }, { model: 'm' })).toEqual({ action: 'end', reason: 'finished' })
-        expect(decide({ reply, results: [], idle: 2, hasTools: true }, { model: 'm', noToolPrompt: '提醒' })).toEqual({ action: 'remind', reminder: '提醒' })
+        expect(decide({ reply, results: [], idle: 2, hasTools: true }, { model: 'm', loop: { idleReminder: '提醒' } })).toEqual({ action: 'remind', reminder: '提醒' })
         expect(decide({ reply, results: [], idle: 3, hasTools: true }, { model: 'm' })).toEqual({ action: 'end', reason: 'no-tool' })
+        expect(decide({ reply, results: [], idle: 1, hasTools: true }, { model: 'm', loop: { idleRounds: 1 } })).toEqual({ action: 'end', reason: 'no-tool' })
+        expect(decide({ reply, results: [], idle: 9, hasTools: true }, { model: 'm', loop: { idleRounds: Infinity } })).toEqual({ action: 'continue' })
     })
 })

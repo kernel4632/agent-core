@@ -77,7 +77,7 @@ request: {
 计时只算成功的那次尝试（失败的尝试各记一条 `error`）。这些字段只存在 history 里，发给模型时和 `id` 一起去掉。
 
 **⑤ 停不停由模型和工具决定，没有"最大轮数"。** 模型不调工具时，先临时挂一句提醒再问（不进 history），
-连续 `noToolRounds` 轮（默认 3）都不调才结束；工具返回 `stop: true` 立即结束。
+连续 `loop.idleRounds` 轮（默认 3）都不调才结束；工具返回 `stop: true` 立即结束。提醒文字由 `loop.idleReminder` 决定，只挂在下一次请求上。
 
 ---
 
@@ -155,8 +155,8 @@ const { reason, text, usage } = await agent.send('请向世界打个招呼', {
 - **停止和超时：** 都会 abort `signal`，核心不等工具自己停下，立刻写结果（"工具执行已取消" / "工具执行超时"）。
   没接 `signal` 的内存工具会在后台继续跑完（结果和之后的输出都丢掉）——如果它会改文件，`stop()` 之后文件可能还在变，所以长任务请接 `signal`。
   同步死循环的内存工具会卡住整个进程，这类工具请用文件写、经 `Agent.Tool.load` 放进子进程。
-- **调用本身无效**（参数解析失败、工具不存在）：不问 `onPermission`、不执行，直接写一条"工具调用无效：原因"结果让模型自己改。
-- 工具和 Agent 权限相同（文件、网络、环境变量）。危险操作请在宿主的 `onPermission` 里拦。
+- **调用本身无效**（参数解析失败、工具不存在）：不执行，`deny` 也不生效，直接写一条"工具调用无效：原因"结果让模型自己改。
+- 工具和 Agent 权限相同（文件、网络、环境变量）。危险操作请在 `tool-call` 事件上调用 `e.deny(原因?)` 拦住。
 
 ---
 
@@ -240,11 +240,10 @@ agent.tools = [...agent.tools, ...github]
 | `includeUsage` | `true` | `chat` 协议流式时请求 usage（token 校准靠它）；不认 `stream_options` 的中转站设 `false` |
 | `maxContextTokens` | `128000` | 上下文预算；`Infinity` 关闭自动压缩 |
 | `compactThreshold` | `0.8` | 估算达到预算的这个比例就压缩 |
-| `compact` | — | 压缩请求单独用的配置（比如更便宜的模型）。压缩不传 `maxTokens`（用模型自己的上限，总结长度靠提示词约束） |
+| `compact` | 内置总结 | 压缩函数 `(history, { signal }) => 要追加的消息`。不设则用内置总结压缩（沿用主配置问模型，不传 `maxTokens`）。自动压缩、超长重发、`agent.compact()` 都走它 |
 | `context` | `{ head: 0, beforeSummary: 10, budget: 0.3 }` | 压缩后的保留规则，见下文 |
 | `output` | — | 结构化输出格式（AI SDK `Output`） |
-| `noToolRounds` | `3` | 连续几轮不调工具就结束 |
-| `noToolPrompt` | 内置 | 不调工具时临时挂上的提醒 |
+| `loop` | `{ idleRounds: 3, idleReminder: 内置 }` | 连续几轮不调工具就结束，以及上限前一轮临时挂上的提醒（不进 history）。`idleRounds: Infinity` 则永不因此结束 |
 | `retryMaxTries` / `retryMaxElapsed` | 不限 | 重试次数 / 总时长上限 |
 | `retryBaseDelay` / `retryMaxDelay` | `5000` / `600000` | 指数退避基数 / 单次上限（毫秒） |
 | `requestTimeout` | 不限 | 单次请求超时（毫秒） |
@@ -262,14 +261,9 @@ agent.tools = [...agent.tools, ...github]
 （`aborted` / `auth` / `limit` / `timeout` / `server` / `network` / `request` / `overflow` / `unknown`），
 同时（连同每次重试前的错误）以 `role: 'error'` 记进 history，见上文 ④。重试默认不限次数。
 
-回调按次传入，全部可选，只有三个：`onEvent` 告诉宿主发生了什么，`onPermission` / `onInject` 问宿主要一个答案。
-抛错或返回被拒绝的 Promise 都不影响循环。
-
-| 回调 | 时机 |
-|------|------|
-| `onEvent(event)` | 所有通知，按 `event.type` 区分，见下表；返回 Promise 时只有 `message`、`tool-run` 和 `step` 会被等待，其余不等（不给流式加节流阀） |
-| `onPermission(call)` | 工具执行前；严格返回 `true` 才放行，其余（含非布尔值，会警告一次）都拒绝，模型收到"被拒绝"结果。要知道是哪个工具对象，按 `call.toolName` 在 `agent.tools` 里找；无效调用不会来问 |
-| `onInject({ tokens, budget, compactThreshold, ratio, ratioSource })` | 每次请求前；返回的文字临时挂在这次请求上，不进 history。`ratioSource`：`'usage'` 学到的 / `'host'` 宿主给的 / `'default'` 默认值 |
+回调只剩一个：按次传入可选的 `onEvent`。通知和需要宿主作答的事都走事件；宿主通过事件对象上的方法作答（`e.deny()` / `e.inject()`），而不是靠返回值。
+抛错或返回被拒绝的 Promise 都不影响循环。返回 Promise 时，`message`、`before-ask`、`tool-call`、`tool-run`、`step` 会被等待，其余流式片段不等（不给模型输出加节流阀）。
+`before-ask.inject` 和 `tool-call.deny` 是方法，不会被 `JSON.stringify` 进去，经 SSE 转发时只带数据字段。
 
 事件都是纯数据，宿主可以原样经 SSE 转给前端；每件真实发生的事恰好一条事件：
 
@@ -281,8 +275,9 @@ agent.tools = [...agent.tools, ...github]
 | `request-error` | `attempt, error: { kind, message, statusCode? }, retry?: { delay, maxTries? }, compact?` | 这次尝试失败（已先以 `role: 'error'` 记进 history 并发过 `message`，`error.message` 就是那条的正文；与上一条相同的错误不重复写入）；带 `retry` = 等 `delay` 毫秒后重试（`maxTries` 省略 = 不限），不带 = 放弃（最终失败，或上下文超长转去压缩） |
 | `tool-input-start` | `toolCallId, toolName` | 模型开始写一个工具调用（流式原生工具；供应商不分段推参数时没有） |
 | `tool-input` | `toolCallId, delta` | 调用参数的原始文字片段，边写边推（JSON 可能还没写完） |
-| `tool-call` | `call` | 调用写完：完整参数。流式原生工具在写完那一刻发；非流式 / 文字工具在 `request-end` 之前补发。`call.invalid` 有值 = 调用本身无效（不会执行，也照样发） |
-| `tool-run` | `toolCallId, toolName` | **会被等待**：权限已放行，工具马上开始执行（宿主先做好准备）；被拒绝 / 无效的调用没有 |
+| `before-ask` | `tokens, budget, compactThreshold, ratio, ratioSource, inject` | **会被等待**：每次向模型发请求之前（含超长压缩后的重发，不含 ask 内部重试和压缩请求）。`e.inject(文字或消息)` 把内容临时挂在这次请求上，不进 history。`ratioSource`：`'usage'` 学到的 / `'host'` 宿主给的 / `'default'` 默认值 |
+| `tool-call` | `call, deny` | **会被等待**：assistant 已写入 history，即将执行。不调用 `e.deny(原因?)` 就放行；原因作为拒绝结果交给模型。无效调用也会发这条（`call.invalid` 有值），但 `deny` 不生效、不会执行。`Agent.LLM.ask` 发出的同名事件带空操作 `deny()`，循环会再发一条带真正 `deny` 的 |
+| `tool-run` | `toolCallId, toolName` | **会被等待**：已放行，工具马上开始执行（宿主先做好准备）；被拒绝 / 无效的调用没有 |
 | `tool-output` | `toolCallId, stream, data` | 工具的实时输出：`run` 里调的 `onOutput`；文件工具的 stdout / stderr 自动转来 |
 | `message` | `message` | **会被等待**：刚写进 history 的完整消息（含真实 `id`）。`send` 的用户输入、模型回复、工具结果、错误记录、压缩总结都会来一条；与上一条相同的 error 不追加也不发。宿主可按这条落盘、在界面上展示真实消息 |
 | `tool-result` | `result` | 工具结果（已写进 history，紧跟对应的 `message`） |
@@ -295,8 +290,8 @@ agent.tools = [...agent.tools, ...github]
 前端据此只在真的有请求时显示请求条。重试是"失败的 `request-error`（带 `retry`）→ 等待 → 新的 `request-start`（`attempt + 1`）"；
 失败那次尝试里已经冒出来的片段和调用作废（不进 history），按 `request-error` 丢掉即可。
 
-**一次工具调用从生成到结果：** `tool-input-start` → `tool-input`…（模型边写参数边冒出来）→ `tool-call`（写完）→ `request-end`
-→ `message`（assistant 已写入）→（`onPermission` 放行）→ `tool-run`（马上执行）→ `tool-output`… → `message`（tool 已写入）→ `tool-result` → 这一轮所有结果写完后 `step`。
+**一次工具调用从生成到结果：** `before-ask`（可 `inject`）→ `request-start` → `tool-input-start` → `tool-input`…（模型边写参数边冒出来）→ `request-end`
+→ `message`（assistant 已写入）→ `tool-call`（可 `deny`；不调用就放行）→ `tool-run`（马上执行）→ `tool-output`… → `message`（tool 已写入）→ `tool-result` → 这一轮所有结果写完后 `step`。
 被拒绝的调用从 `tool-call` 直接到 `message` / `tool-result`（拒绝结果）；无效调用同样直接到 `message` / `tool-result`（"调用无效"）。
 有输入的 `send` 会先发一条用户消息的 `message`，再开始请求。
 
@@ -305,25 +300,25 @@ agent.tools = [...agent.tools, ...github]
 **压缩也是流式的。** 压缩开始时先来一条 `compact-start`（一次压缩一条），之后压缩模型自己的请求事件
 （`request-start` / `reasoning` / `text` / `request-end` / `request-error`）都带 `compact: true`，宿主可以实时展示"正在压缩：模型在想什么、总结正文是什么"，
 又不会和正式回答混在一起。压缩成功后来一条 `compact-end`（含总结正文）；压缩失败则没有 `compact-end`，错误照常抛出。
-上下文超长时的顺序是：`message`（error）→ `request-error`（不带 `retry`）→ `compact-start` → 压缩请求 → `message`（compact）→ `compact-end` → 新的 `request-start`。
-压缩请求的流式跟随 `compact.stream ?? stream`（默认流式）；非流式时没有 `text` / `reasoning` 片段，其余事件不变。
+上下文超长时的顺序是：`message`（error）→ `request-error`（不带 `retry`）→ `compact-start` → 压缩请求 → `message`（compact）→ `compact-end` → 新的 `before-ask` → 新的 `request-start`。
+压缩请求的流式跟随主配置的 `stream`（默认流式）；非流式时没有 `text` / `reasoning` 片段，其余事件不变。想换更便宜的压缩模型，写自定义 `config.compact`，里面自己调 `Agent.LLM.ask`。
 
 ### `agent.stop()`
 
-立即停止：中断模型请求，不再等权限回调，abort 正在执行的工具（文件工具的子进程直接 SIGKILL），给没结果的调用补上"已取消"。
+立即停止：中断模型请求，不再等 `before-ask` / `tool-call` 回调，abort 正在执行的工具（文件工具的子进程直接 SIGKILL），给没结果的调用补上"已取消"。
 不等工具自己停下：没接 `signal` 的内存工具在后台跑完，结果丢掉。返回 `Promise<{ stopped: true, wasRunning: boolean }>`，
 **只在循环已经退出、history 已经补完之后才兑现**。`wasRunning` 表示调用时是否有运行。正在跑的 `send` 会以 `kind: 'aborted'` 拒绝。
 
 ### `agent.compact(callbacks?)`
 
-强制压缩一次，返回总结文字（事件同样通过 `onEvent` 推送）。
+强制压缩一次，走 `config.compact`（或内置总结），把返回的消息追加进 history，并返回总结文字（事件同样通过 `onEvent` 推送）。
 
 ### `Agent.LLM.ask(request, onEvent?)`
 
 不建实例直接问模型：传完整的 `{ model, baseURL, apiKey, protocol, system, messages, tools, textTools, reasoning, stream, includeUsage, cache, provider, maxTokens, output, retry, signal }`，
 返回 `{ text, reasoning, toolCalls, usage, request, output?, messages }`，流式与非流式形状一致。`usage` 五个字段缺的补 0 方便累加；`request` 是上文 ④ 的请求记录（loop 把它挂到写进 history 的消息上）。
 `reasoning` 是这次回复的思考全文（没有思考就是空串），`text` 是正文全文：流式时宿主可以拿它们核对推送过的片段有没有漏。
-`onEvent` 收到这次请求的 `request-start` / `text` / `reasoning` / `tool-input-start` / `tool-input` / `tool-call` / `request-end` / `request-error`（含重试）；不执行工具，所以没有 `tool-run` 之后的事件。`tools` 只要 `{ description, parameters }`，不会执行。
+`onEvent` 收到这次请求的 `request-start` / `text` / `reasoning` / `tool-input-start` / `tool-input` / `tool-call` / `request-end` / `request-error`（含重试）；这里的 `tool-call` 带空操作 `deny()`（循环里才会发出带真正 `deny` 的事件）。不执行工具，所以没有 `before-ask` 和 `tool-run` 之后的事件。`tools` 只要 `{ description, parameters }`，不会执行。
 
 ### `Agent.Tool.load(paths)`
 
@@ -355,7 +350,7 @@ history 里原文一条不少；每次请求只从里面**现挑**发给模型�
 再按"步"（一次模型回复连同它的工具结果）从后往前补回预算装得下的最近几步——模型既看得到"正在做的事"，
 也看得到刚刚那一步的现场（刚读到的内容、刚报的错），不用从头再来；`budget: 0` 时只留那句话。
 裁剪按回合 / 步进行，工具结果按 `toolCallId` 跟在它的调用后面，落单的调用 / 结果丢掉；
-history 里发不出去的消息（`system`、未知 role、没有 content）跳过并发一次 `warning` 事件，保证发出去的永远是合法上下文。估算超过 `compactThreshold` 就自动压缩一次（每轮最多一次）；
+history 里发不出去的消息（`system`、未知 role、没有 content）跳过并发一次 `warning` 事件，保证发出去的永远是合法上下文。估算超过 `compactThreshold` 就自动压缩一次（每轮最多一次），走 `config.compact` 或内置总结；
 二次压缩会把上一版总结并进提示词，越压不会越忘。token 估算比例在每次拿到真实 usage 后按模型名校准。
 
 ---
@@ -419,6 +414,6 @@ bun run build     # 打包 dist/agent-core.js + dist/types，并在临时目录�
 - **不保存对话。** `history` 就是内存里的数组，存库、按用户隔离由宿主做（`step` 事件是落盘的好时机）。
 - **不管插件、技能和 MCP。** 插件 → 工具的映射、开关、渲染、MCP 连接都在宿主；核心只看这一轮的工具对象（`Agent.Tool.load` 的对象带 `path` 方便宿主分发）。
 - **不算钱。** `usage` 是原始 token 数。
-- **不做用户、权限和沙箱。** 只有 `onPermission` 一个挂钩点。
+- **不做用户、权限和沙箱。** 要拦工具就在 `tool-call` 上调用 `e.deny()`。
 - **不管并发排队和限流。** 一个实例就是一段对话；要多段对话就建多个实例。
 - **不支持 Node.js。** 子进程、IPC、打包都依赖 Bun。

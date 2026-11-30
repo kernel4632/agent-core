@@ -31,7 +31,7 @@ const agent = Agent.create({
     model: 'mock',
     stream: false,      // 非流式，响应形状最简单。
     system: '你是一个助手，需要打招呼时请调用 say_hello 工具。',
-    noToolRounds: 1,    // 演示用：模型一停手就结束。
+    loop: { idleRounds: 1 },    // 演示用：模型一停手就结束。
     tools: await Agent.Tool.load([fileURLToPath(new URL('./tools', import.meta.url))]),
 })
 

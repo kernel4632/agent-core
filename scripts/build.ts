@@ -71,7 +71,7 @@ try {
         import { Agent } from ${JSON.stringify(pathToFileURL(filename).href)}
         const file = ${JSON.stringify(join(temp, 'echo.js'))}
         const tools = await Agent.Tool.load([file])
-        const agent = Agent.create({ baseURL: 'http://127.0.0.1:${server.port}/v1', model: 'test', stream: false, tools, noToolRounds: 1 })
+        const agent = Agent.create({ baseURL: 'http://127.0.0.1:${server.port}/v1', model: 'test', stream: false, tools, loop: { idleRounds: 1 } })
         const answer = await agent.send('hi')
         const result = agent.history.find(message => message.role === 'tool')?.content[0]?.output?.value
         if (result !== 'done:build') throw new Error('工具子进程失败：' + JSON.stringify(agent.history))

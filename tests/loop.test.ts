@@ -1,5 +1,5 @@
 /*
-主循环的端到端测试：宿主可改的状态下一轮生效、三种结束原因、并行工具按调用顺序写回、权限、
+主循环的端到端测试：宿主可改的状态下一轮生效、三种结束原因、并行工具按调用顺序写回、deny / inject、
 流式片段、上下文超长重发、自动 / 手动压缩、比例按模型名记账、文字工具开关。全部用假模型，没有网络。
 */
 
@@ -20,10 +20,10 @@ describe('结束原因', () => {
         expect(answer.text).toBe('你好')
     })
 
-    test('连续 noToolRounds 轮不调工具：第 N-1 轮后挂临时提醒（不进 history），第 N 轮结束为 no-tool', async () => {
+    test('连续 idleRounds 轮不调工具：第 N-1 轮后挂临时提醒（不进 history），第 N 轮结束为 no-tool', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model, calls } = script([{ text: '一' }, { text: '二' }, { text: '三' }])
-        const agent = Agent.create({ model, tools: dir, stream: false, noToolPrompt: '请用工具' })
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleReminder: '请用工具' } })
         const answer = await agent.send('hi')
         expect(answer.reason).toBe('no-tool')
         expect(calls.length).toBe(3)
@@ -46,7 +46,7 @@ describe('宿主改状态，下一轮生效', () => {
         const one = await tools({ 'a.ts': tool('a', 'return 1') })
         const two = await tools({ 'b.ts': tool('b', 'return 2') })
         const { model, calls } = script([{ calls: [{ name: 'a' }] }, { calls: [{ name: 'b' }] }, { text: '好了' }])
-        const agent: Agent = Agent.create({ model, tools: one, stream: false, noToolRounds: 1 })
+        const agent: Agent = Agent.create({ model, tools: one, stream: false, loop: { idleRounds: 1 } })
         await agent.send('hi', { onEvent: event => { if (event.type === 'step' && event.step === 1) agent.tools = two } }) // 关掉插件 one，打开插件 two
         expect(toolNames(calls[0])).toEqual(['a'])
         expect(toolNames(calls[1])).toEqual(['b'])
@@ -77,25 +77,25 @@ describe('工具执行', () => {
     test('一轮多个调用全部并行，结果按调用顺序写回', async () => {
         const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(400); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
         const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'fast', id: 'f' }, { name: 'slow', id: 's2' }] }, { text: '完' }])
-        const agent = Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
         const started = Date.now()
         await agent.send('hi')
         expect(Date.now() - started).toBeLessThan(1500)                   // 两个 400ms 的调用是并行的
         expect(results(agent.history).map(part => part.toolCallId)).toEqual(['s', 'f', 's2'])
     })
 
-    test('onPermission 不返回 true 就写拒绝结果，工具不执行', async () => {
+    test('tool-call.deny 写拒绝结果（可带原因），不调用则放行，工具不执行', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 })
-        await agent.send('hi', { onPermission: call => call.toolName !== 'a' })
-        expect(results(agent.history)[0].output.type).toBe('execution-denied')
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
+        await agent.send('hi', { onEvent: event => { if (event.type === 'tool-call') event.deny('今天不行') } })
+        expect(results(agent.history)[0].output).toEqual({ type: 'execution-denied', reason: '今天不行' })
     })
 
     test('模型调用不存在的工具：写 error 结果交给模型', async () => {
         const { model } = script([{ calls: [{ name: 'ghost' }] }, { text: '好' }])
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
-        const agent = Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
         await agent.send('hi')
         expect(results(agent.history)[0].output.type).toBe('error-text')
     })
@@ -106,10 +106,10 @@ describe('工具执行', () => {
         const types: string[] = []
         const events: any[] = []
         let text = ''
-        const answer = await Agent.create({ model, tools: dir, noToolRounds: 1 }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text') text += event.text } })
+        const answer = await Agent.create({ model, tools: dir, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text') text += event.text } })
         const first = types.slice(0, types.indexOf('step') + 1)
-        // 调用在请求进行中就冒出来（request-end 之前）；放行后 tool-run 是另一件事：马上执行
-        expect(first).toEqual(['message', 'request-start', 'tool-input-start', 'tool-input', 'tool-input', 'tool-call', 'request-end', 'message', 'tool-run', 'message', 'tool-result', 'step'])
+        // 流式片段仍在请求进行中冒出；tool-call 等 assistant 写入后再发（带 deny）；放行后 tool-run 马上执行
+        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input', 'tool-input', 'request-end', 'message', 'tool-call', 'tool-run', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-input').map(event => event.delta).join('')).toBe('{"x":1}')
         expect(events.find(event => event.type === 'tool-call').call).toEqual({ toolCallId: 'c1', toolName: 'a', input: { x: 1 } })
         expect(events.find(event => event.type === 'tool-run')).toEqual({ type: 'tool-run', toolCallId: 'c1', toolName: 'a' })
@@ -119,13 +119,13 @@ describe('工具执行', () => {
         expect(text).toBe(answer.text)
     })
 
-    test('非流式：调用在 request-end 之前补发一次 tool-call；拒绝的调用没有 tool-run；无效调用照样冒出来', async () => {
+    test('非流式：tool-call 在 assistant 写入后发出；拒绝的调用没有 tool-run；无效调用照样冒出来', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a', id: 'ok' }, { name: 'a', id: 'no' }, { name: 'ghost', id: 'bad' }] }, { text: '好' }])
         const types: string[] = []
         const events: any[] = []
-        await Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 }).send('hi', { onPermission: call => call.toolCallId === 'ok', onEvent: event => { events.push(event); types.push(event.type) } })
-        expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'request-start', 'tool-call', 'tool-call', 'tool-call', 'request-end', 'message', 'tool-run', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
+        await Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { events.push(event); types.push(event.type); if (event.type === 'tool-call' && event.call.toolCallId !== 'ok') event.deny() } })
+        expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'before-ask', 'request-start', 'request-end', 'message', 'tool-call', 'tool-call', 'tool-call', 'tool-run', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-run').map(event => event.toolCallId)).toEqual(['ok'])
         expect(events.find(event => event.type === 'tool-call' && event.call.toolCallId === 'bad').call.invalid).toBeString()
     })
@@ -135,14 +135,14 @@ describe('工具执行', () => {
         const events: any[] = []
         const agent = Agent.create({ model, stream: false })
         await agent.send('hi', { onEvent: event => { events.push(event) } })
-        expect(events.map(event => event.type)).toEqual(['message', 'request-start', 'request-end', 'message', 'step'])
-        expect(events[1]).toMatchObject({ model: 'mock-model', attempt: 1 })
-        expect(events[2].request).toEqual((agent.history.at(-1) as any).request)
-        expect(events[1].start).toBe(events[2].request.start)
+        expect(events.map(event => event.type)).toEqual(['message', 'before-ask', 'request-start', 'request-end', 'message', 'step'])
+        expect(events[2]).toMatchObject({ model: 'mock-model', attempt: 1 })
+        expect(events[3].request).toEqual((agent.history.at(-1) as any).request)
+        expect(events[2].start).toBe(events[3].request.start)
         expect(events[0].message).toMatchObject({ role: 'user', content: 'hi' })
         expect(events[0].message.id).toBe(agent.history[0].id)
-        expect(events[3].message).toBe(agent.history.at(-1))
-        expect(JSON.parse(JSON.stringify(events.slice(1, 3)))).toEqual(events.slice(1, 3))            // 纯数据，可原样经 SSE 转发
+        expect(events[4].message).toBe(agent.history.at(-1))
+        expect(JSON.parse(JSON.stringify(events.slice(2, 4)))).toEqual(events.slice(2, 4))            // 请求事件是纯数据，可原样经 SSE 转发
     })
 })
 
@@ -155,17 +155,17 @@ describe('模型错误', () => {
         const events: any[] = []
         const answer = await Agent.create({ model, stream: false, retryBaseDelay: 0 }).send('hi', { onEvent: event => { events.push(event) } })
         expect(answer.text).toBe('好')
-        expect(events.map(event => `${event.type}:${event.attempt ?? ''}`)).toEqual(['message:', 'request-start:1', 'message:', 'request-error:1', 'request-start:2', 'request-error:2', 'request-start:3', 'request-end:', 'message:', 'step:'])
-        expect(events[3]).toMatchObject({ error: { kind: 'server', statusCode: 503 }, retry: { delay: 0 } })
-        expect(events[3].retry.maxTries).toBeUndefined()                                               // 不限次数：省略，保证可序列化
-        expect(events[3].error.message).toStartWith('模型请求出错（服务端出错，HTTP 503）')                // 和 history 里 role:'error' 同一份正文
+        expect(events.map(event => `${event.type}:${event.attempt ?? ''}`)).toEqual(['message:', 'before-ask:', 'request-start:1', 'message:', 'request-error:1', 'request-start:2', 'request-error:2', 'request-start:3', 'request-end:', 'message:', 'step:'])
+        expect(events[4]).toMatchObject({ error: { kind: 'server', statusCode: 503 }, retry: { delay: 0 } })
+        expect(events[4].retry.maxTries).toBeUndefined()                                               // 不限次数：省略，保证可序列化
+        expect(events[4].error.message).toStartWith('模型请求出错（服务端出错，HTTP 503）')                // 和 history 里 role:'error' 同一份正文
         expect(events.filter(event => event.type === 'message' && event.message.role === 'error')).toHaveLength(1) // 相同错误不重复写入、不重复发
         const broken = script([() => { throw error(503, '忙') }])
         const last: any[] = []
         const failure = await Agent.create({ model: broken.model, stream: false, retryMaxTries: 0 }).send('hi', { onEvent: event => { last.push(event) } }).catch(e => e)
         expect(failure.kind).toBe('server')
-        expect(last.map(event => event.type)).toEqual(['message', 'request-start', 'message', 'request-error'])
-        expect(last[3].retry).toBeUndefined()
+        expect(last.map(event => event.type)).toEqual(['message', 'before-ask', 'request-start', 'message', 'request-error'])
+        expect(last[4].retry).toBeUndefined()
     })
 
     test('requestTimeout 到点贴 kind timeout', async () => {
@@ -182,7 +182,7 @@ describe('模型错误', () => {
         const answer = await agent.send('hi', { onEvent: event => { types.push(`${event.type}${'compact' in event && event.compact === true ? '*' : ''}`) } })
         expect(answer.text).toBe('压缩后答复')
         // 超长：这次请求以不带 retry 的 request-error 收尾，压缩自己的请求带 compact，再重发一次新请求
-        expect(types).toEqual(['message', 'request-start', 'message', 'request-error', 'compact-start', 'request-start*', 'request-end*', 'message', 'compact-end', 'request-start', 'request-end', 'message', 'step'])
+        expect(types).toEqual(['message', 'before-ask', 'request-start', 'message', 'request-error', 'compact-start', 'request-start*', 'request-end*', 'message', 'compact-end', 'before-ask', 'request-start', 'request-end', 'message', 'step'])
         expect(agent.history.some(message => message.role === 'compact')).toBe(true)
         expect(JSON.stringify(calls.at(-1).prompt)).toContain('总结内容')    // 总结折进了 system
         expect(agent.history.map(one => one.role)).toEqual(['user', 'error', 'compact', 'assistant']) // 超长也记一条错误
@@ -239,9 +239,30 @@ describe('压缩与估算', () => {
         // 另一台实例（不同服务商 / 协议）沿用同一份表，同名模型直接用学到的值
         const other = script([{ text: '好' }], 'deepseek-v4')
         let seen = 0
-        await Agent.create({ model: other.model, protocol: 'anthropic', stream: false, ratios: agent.ratios }).send('hi', { onInject: info => { seen = info.ratio; return undefined } })
+        await Agent.create({ model: other.model, protocol: 'anthropic', stream: false, ratios: agent.ratios }).send('hi', { onEvent: event => { if (event.type === 'before-ask') seen = event.ratio } })
         expect(seen).toBe(learned)
     })
+
+    test('config.compact 替换内置总结：自动压缩、超长重发、手动 compact() 都走它；空结果抛错', async () => {
+        let n = 0
+        const compact = (history: Message[]) => { n += 1; void history; return [{ role: 'compact' as const, content: `自定义总结${n}` }] }
+        const { model } = script([{ text: '继续干活' }])
+        const history: Message[] = [{ id: 'u0', role: 'user', content: '很长的开场'.repeat(1000) }, { id: 'a0', role: 'assistant', content: [{ type: 'text', text: '好' }] }]
+        const agent = Agent.create({ model, history, stream: false, maxContextTokens: 1000, context: { head: 0, beforeSummary: 0 }, compact })
+        await agent.send('下一步')
+        expect(history.some(message => message.role === 'compact' && message.content === '自定义总结1')).toBe(true)
+        expect(await agent.compact()).toBe('自定义总结2')
+
+        const overflow = script([() => { throw new APICallError({ message: 'maximum context length exceeded', url: 'http://x', requestBodyValues: {}, statusCode: 400 }) }, { text: '答' }])
+        const overflowAgent = Agent.create({ model: overflow.model, stream: false, compact })
+        await overflowAgent.send('hi')
+        expect(overflowAgent.history.some(message => message.role === 'compact' && message.content === '自定义总结3')).toBe(true)
+        expect(n).toBe(3)
+
+        const empty = Agent.create({ model: script([{ text: 'x' }]).model, stream: false, compact: () => [] })
+        await expect(empty.compact()).rejects.toThrow('压缩失败')
+    })
+
 })
 
 describe('文字工具', () => {
@@ -249,7 +270,7 @@ describe('文字工具', () => {
         const dir = await tools({ 'add.ts': tool('add', 'return args.x + 1') })
         const reply = '我来算\n<tool_call>\n{"name": "add", "arguments": {"x": 41}}\n</tool_call>'
         const texty = script([{ text: reply }, { text: '答案 42' }], 'plain-chat')
-        const agent = Agent.create({ model: texty.model, tools: dir, stream: false, textTools: true, noToolRounds: 1 })
+        const agent = Agent.create({ model: texty.model, tools: dir, stream: false, textTools: true, loop: { idleRounds: 1 } })
         await agent.send('41+1')
         expect(texty.calls[0].tools ?? []).toEqual([])
         expect(JSON.stringify(texty.calls[0].prompt)).toContain('<tool_call>')
@@ -257,7 +278,7 @@ describe('文字工具', () => {
         expect(JSON.stringify(texty.calls[1].prompt)).toContain('tool_result') // 历史里的工具记录改写成文字发给模型
         // 同名模型的另一台实例没开开关：照常发原生 tools，文字原样当回答
         const native = script([{ text: reply }], 'plain-chat')
-        const plain = Agent.create({ model: native.model, tools: dir, stream: false, noToolRounds: 1 })
+        const plain = Agent.create({ model: native.model, tools: dir, stream: false, loop: { idleRounds: 1 } })
         await plain.send('41+1')
         expect(toolNames(native.calls[0])).toEqual(['add'])
         expect(results(plain.history)).toEqual([])
@@ -300,10 +321,10 @@ describe('Agent.LLM.ask', () => {
 })
 
 describe('回调与诊断', () => {
-    test('onEvent 抛错或返回被拒绝的 Promise 都不打断循环；message / tool-run / step 会被等待；返回 steps', async () => {
+    test('onEvent 抛错或返回被拒绝的 Promise 都不打断循环；message / before-ask / tool-call / tool-run / step 会被等待；返回 steps', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: dir, noToolRounds: 1 })          // 流式：片段事件是高频回调
+        const agent = Agent.create({ model, tools: dir, loop: { idleRounds: 1 } })          // 流式：片段事件是高频回调
         const order: string[] = []
         const answer = await agent.send('hi', {
             onEvent: async event => {
@@ -319,25 +340,21 @@ describe('回调与诊断', () => {
         expect(order).toEqual(['message:user', 'message:assistant', 'run', 'message:tool', 'result', 'step1', 'message:assistant', 'step2'])
     })
 
-    test('无效调用（工具不存在）不问权限、不执行，写"调用无效"结果；onPermission 返回非布尔值按拒绝、只警告一次', async () => {
+    test('无效调用（工具不存在）不执行，写"调用无效"结果；对无效调用 deny 不生效；有效调用可 deny', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
-        const { model } = script([{ calls: [{ name: 'ghost' }, { name: 'a' }, { name: 'a' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 })
-        const asked: string[] = []
-        const warnings: string[] = []
-        await agent.send('hi', { onPermission: call => { asked.push(call.toolName); return 'yes' as any }, onEvent: event => { if (event.type === 'warning') warnings.push(event.message) } })
-        expect(asked).toEqual(['a', 'a'])
+        const { model } = script([{ calls: [{ name: 'ghost' }, { name: 'a' }] }, { text: '好' }])
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
+        await agent.send('hi', { onEvent: event => { if (event.type === 'tool-call') event.deny('今天不行') } })
         const [ghost, first] = results(agent.history)
         expect(ghost.output).toMatchObject({ type: 'error-text', value: expect.stringContaining('工具调用无效') })
-        expect(first.output.type).toBe('execution-denied')
-        expect(warnings.filter(message => message.includes('onPermission'))).toHaveLength(1)
+        expect(first.output).toEqual({ type: 'execution-denied', reason: '今天不行' })
     })
 
-    test('权限等待中 stop()：立即不等，写"已取消"，send 以 aborted 拒绝', async () => {
+    test('tool-call 等待中 stop()：立即不等，写"已取消"，send 以 aborted 拒绝', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }])
         const agent: Agent = Agent.create({ model, tools: dir, stream: false })
-        const running = agent.send('hi', { onPermission: () => { setTimeout(() => void agent.stop(), 50); return new Promise<boolean>(() => {}) } })
+        const running = agent.send('hi', { onEvent: event => { if (event.type === 'tool-call') { setTimeout(() => void agent.stop(), 50); return new Promise(() => {}) } } })
         expect((await running.catch(e => e)).kind).toBe('aborted')
         expect(results(agent.history)[0].output.value).toBe('工具执行已取消')
     })
@@ -356,15 +373,15 @@ describe('回调与诊断', () => {
         expect(JSON.stringify(agent.history)).not.toContain('二')
     })
 
-    test('onInject 拿到阈值和比例来源；compact-end 带 reason、总结正文和诊断；超长重发的 reason 是 overflow', async () => {
+    test('before-ask 拿到阈值和比例来源；compact-end 带 reason、总结正文和诊断；超长重发的 reason 是 overflow', async () => {
         const { model } = script([{ text: '这是总结' }, { text: '继续' }])
         const history: Message[] = [{ id: 'u0', role: 'user', content: '很长的开场'.repeat(1000) }, { id: 'a0', role: 'assistant', content: [{ type: 'text', text: '好' }] }]
         const infos: any[] = []
-        const injects: any[] = []
-        await Agent.create({ model, history, stream: false, maxContextTokens: 1000 }).send('下一步', { onEvent: event => { if (event.type === 'compact-end') infos.push(event) }, onInject: info => { injects.push(info); return undefined } })
+        const asks: any[] = []
+        await Agent.create({ model, history, stream: false, maxContextTokens: 1000 }).send('下一步', { onEvent: event => { if (event.type === 'compact-end') infos.push(event); if (event.type === 'before-ask') asks.push(event) } })
         expect(infos[0]).toMatchObject({ reason: 'auto', summary: '这是总结', budget: 1000, compactThreshold: 0.8, ratioSource: 'default' })
         expect(infos[0].before).toBeGreaterThan(infos[0].after)
-        expect(injects[0]).toMatchObject({ budget: 1000, compactThreshold: 0.8, ratioSource: 'default' })
+        expect(asks[0]).toMatchObject({ budget: 1000, compactThreshold: 0.8, ratioSource: 'default' })
 
         let first = true
         const overflow = script([() => { if (first) { first = false; throw new APICallError({ message: 'maximum context length exceeded', url: 'http://x', requestBodyValues: {}, statusCode: 400 }) } return { text: '总结' } }, { text: '答' }])
@@ -383,10 +400,25 @@ describe('回调与诊断', () => {
         expect(calls[1].toolChoice).toEqual({ type: 'required' })
     })
 
+    test('before-ask.inject 可挂文字或完整消息，只在这次请求上，不进 history', async () => {
+        const { model, calls } = script([{ text: '好' }])
+        const agent = Agent.create({ model, stream: false })
+        await agent.send('hi', { onEvent: event => {
+            if (event.type !== 'before-ask') return
+            event.inject('临时一句')
+            event.inject({ role: 'user', content: '额外消息' })
+        } })
+        const prompt = JSON.stringify(calls[0].prompt)
+        expect(prompt).toContain('临时一句')
+        expect(prompt).toContain('额外消息')
+        expect(JSON.stringify(agent.history)).not.toContain('临时一句')
+        expect(JSON.stringify(agent.history)).not.toContain('额外消息')
+    })
+
     test('文字工具流式：调用块之外的正文边收边推，调用块本身不推；不是调用的标签照常推', async () => {
         const dir = await tools({ 'add.ts': tool('add', 'return args.x + 1') })
         const { model } = script([{ text: '我来算<tool_call>{"name": "add", "arguments": {"x": 41}}</tool_call>' }, { text: '答案 <b>42</b>' }], 'plain-chat')
-        const agent = Agent.create({ model, tools: dir, textTools: true, noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, textTools: true, loop: { idleRounds: 1 } })
         let text = ''
         await agent.send('41+1', { onEvent: event => { if (event.type === 'text') text += event.text } })
         expect(text).toBe('我来算答案 <b>42</b>')
@@ -444,7 +476,7 @@ describe('请求记录挂在消息上', () => {
     test('流式：每次请求一条 assistant（纯调工具也是），带 model / start / first / duration / usage；发给模型时不带', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model, calls } = script([{ calls: [{ name: 'a' }] }, { text: '好了' }])
-        const agent = Agent.create({ model, tools: dir, noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, loop: { idleRounds: 1 } })
         const before = Date.now()
         await agent.send('hi')
         const replies = agent.history.filter(message => message.role === 'assistant')

@@ -35,6 +35,14 @@ export type ReasoningMode = 'send' | 'strip'
 // 单位都是"用户回合"；budget 只约束 head + beforeSummary 两段，基数是 maxContextTokens，超出先丢最早的一轮。
 export interface ContextKeep { head?: number; beforeSummary?: number; budget?: number }
 
+// 循环收尾：idleRounds 连续几轮不调工具就结束（默认 3，Infinity 则永不因此结束）；
+// idleReminder 是上限前一轮临时挂上的提醒，不进 history。
+export interface LoopOptions { idleRounds?: number; idleReminder?: string }
+
+// 自定义压缩：传入当前 history 和取消信号，返回要追加进 history 的消息（默认实现追加一条 role:'compact' 总结）。
+export type CompactFn = (history: Message[], ctx: { signal?: AbortSignal }) => Promise<CompactOutput> | CompactOutput
+export type CompactOutput = Array<import('ai').ModelMessage | Omit<CompactMessage, 'id'>>
+
 // 提示词缓存：true 用默认键；对象自定义键、保留时长或额外请求体；false 关闭。
 export type CacheOption = boolean | { key?: string; retention?: string; body?: Record<string, unknown> }
 
@@ -70,11 +78,10 @@ export interface Config {
     maxToolOutput?: number                    // 单个工具结果最多保留多少字符；默认不截断（截断时保留开头 70% + 结尾 30%）
     maxContextTokens?: number                 // 上下文预算，默认 128000；Infinity 关闭自动压缩
     compactThreshold?: number                 // 估算达到预算的这个比例就压缩，默认 0.8
-    compact?: Omit<Partial<Config>, 'maxTokens'> // 压缩请求单独用的模型 / 参数（省钱）；压缩不限输出长度
+    compact?: CompactFn                       // 自定义压缩：吃进 history，返回要追加的消息；不设则用内置总结压缩
     context?: ContextKeep                     // 压缩后保留规则，默认 { head: 0, beforeSummary: 10, budget: 0.3 }
     output?: unknown                          // 结构化输出格式；有值就用，没值就不用
-    noToolRounds?: number                     // 连续几轮不调工具就结束，默认 3
-    noToolPrompt?: string                     // 不调工具时临时挂上的提醒（不进 history）
+    loop?: LoopOptions                        // 循环收尾：连续几轮不调工具就结束、提醒文字
     retryMaxTries?: number
     retryMaxElapsed?: number
     retryBaseDelay?: number
@@ -131,7 +138,7 @@ export interface ToolContext {
 }
 
 // 模型发出的一次工具调用。invalid 有值表示这次调用本身不合法（参数解析失败、不符合 schema、文字工具写坏），
-// 值是原因：loop 不问权限、不执行，直接把原因作为错误结果交给模型重写。
+// 值是原因：loop 不执行、deny 也不生效，直接把原因作为错误结果交给模型重写。
 export interface ToolCall { toolCallId: string; toolName: string; input: unknown; invalid?: string }
 
 // 一次工具调用的结果：错误也是结果（写进 history 交给模型），stop 表示工具要求结束循环。
@@ -199,24 +206,40 @@ export interface Stopped {
 // decide 的判断结果：继续、挂一条临时提醒后继续、或结束并给出原因。
 export type Decision = { action: 'continue' } | { action: 'remind'; reminder: string } | { action: 'end'; reason: Reason }
 
-// 每次 send 传入的回调，全部可选。只分两类：onEvent 是"告诉宿主发生了什么"（全部通知走这一个入口），
-// onPermission / onInject 是"问宿主要一个答案"。要知道调用的是哪个工具对象，按 toolName 在 agent.tools 里找。
+// 每次 send 传入的回调，全部可选。只剩 onEvent 一个入口：通知和需要宿主作答的事都走事件。
+// 返回 Promise 时，message / tool-run / step / tool-call / before-ask 会被等待（后两个带方法让宿主作答）。
 export interface Callbacks {
-    onEvent?: (event: Event) => unknown                                                  // 返回 Promise 时，只有 message / tool-run / step 会被等待
-    onPermission?: (call: ToolCall) => boolean | Promise<boolean>                       // 必须严格返回布尔值，非 true 一律拒绝
-    onInject?: (info: { tokens: number; budget: number; compactThreshold: number; ratio: number; ratioSource: RatioSource }) => string | undefined | Promise<string | undefined>
+    onEvent?: (event: Event) => unknown
+}
+
+// 工具调用写完、即将执行：不调用 deny 就放行；reason 会作为拒绝结果交给模型。
+export interface ToolCallEvent {
+    type: 'tool-call'
+    call: ToolCall
+    deny: (reason?: string) => void
+}
+
+// 每次向模型发请求之前：可 inject 临时内容（不进 history）。字符串当作一句用户话，也可传一条完整消息。
+export interface BeforeAskEvent {
+    type: 'before-ask'
+    tokens: number
+    budget: number
+    compactThreshold: number
+    ratio: number
+    ratioSource: RatioSource
+    inject: (text: string | import('ai').ModelMessage) => void
 }
 
 // 一次模型请求失败的说明：纯数据（宿主可原样序列化），message 就是写进 history 那条 role:'error' 的正文。
 export interface RequestError { kind: ErrorKind; message: string; statusCode?: number }
 
 /*
-事件：核心发生的每一件事恰好一条，按 type 区分；全是纯数据，宿主可以原样经 SSE 转给前端。
+事件：核心发生的每一件事恰好一条，按 type 区分。数据字段可以原样经 SSE 转发；tool-call.deny / before-ask.inject 是给宿主作答的方法，不会被序列化。
 一次模型请求（每次尝试）：request-start →（text / reasoning / tool-input-start / tool-input 流式片段、tool-call）→ request-end 或 request-error，必有一个收尾；
 失败的尝试里已经冒出来的片段和调用作废（不会写进 history），宿主按 request-error 丢掉即可。
 每追加一条 history（用户输入、模型回复、工具结果、错误记录、压缩总结）就发一条会被等待的 message，带真实 id 的完整消息；重复的 error 不追加也不发。
-一次工具调用：tool-input-start → tool-input…（模型边写参数边推，供应商不分段时没有）→ tool-call（调用写完）
-→ tool-run（放行、马上执行，会被等待；拒绝 / 无效的调用没有）→ tool-output… → tool-result。
+一次工具调用：tool-input-start → tool-input…（模型边写参数边推，供应商不分段时没有）→ request-end → message
+→ tool-call（会被等待，带 deny；不调用就放行）→ tool-run（马上执行；拒绝 / 无效的调用没有）→ tool-output… → tool-result。
 request-error 带 retry 表示等 delay 毫秒后重试（接着是新的 request-start），不带就是这次请求放弃了
 （最终失败、或上下文超长转去压缩）。用户 stop() 不发 request-error（那是操作，不是故障）。
 压缩：compact-start → 压缩模型自己的请求事件（都带 compact: true）→ compact-end（带诊断）；压缩失败时没有 compact-end。
@@ -229,8 +252,9 @@ export type Event =
     | { type: 'request-error'; attempt: number; error: RequestError; retry?: { delay: number; maxTries?: number }; compact?: true } // 这次尝试失败；maxTries 省略 = 不限
     | { type: 'tool-input-start'; toolCallId: string; toolName: string }                          // 模型开始写一个工具调用（只在流式原生工具时有）
     | { type: 'tool-input'; toolCallId: string; delta: string }                                   // 调用参数的原始文字片段（JSON 还没写完）
-    | { type: 'tool-call'; call: ToolCall }                                                       // 调用写完：完整参数；invalid 有值 = 调用本身无效（不会执行）
-    | { type: 'tool-run'; toolCallId: string; toolName: string }                                  // 会被等待：权限已放行，工具马上开始执行
+    | { type: 'before-ask' } & Omit<BeforeAskEvent, 'type'>                                       // 会被等待：即将问模型，可 inject
+    | ToolCallEvent                                                                               // 会被等待：调用已写入 history，可 deny
+    | { type: 'tool-run'; toolCallId: string; toolName: string }                                  // 会被等待：已放行，工具马上开始执行
     | { type: 'tool-output'; toolCallId: string; stream: 'stdout' | 'stderr'; data: string }      // 工具的实时输出（context.onOutput；工具文件的输出自动转来）
     | { type: 'message'; message: Message }                                                       // 会被等待：刚写进 history 的完整消息（含真实 id）；重复的 error 不发
     | { type: 'tool-result'; result: ToolResult }                                                 // 工具结果（已写进 history；紧跟对应的 message）
@@ -264,7 +288,7 @@ export type Input = string | Exclude<UserContent, string>
 
 // 不公开的内部状态：只存在于 Agent 实例里，作为参数传给 loop / tools，绝不放在模块里。
 export interface Internal {
-    controller: AbortController | null                          // 当前运行的取消器：stop() abort 它，模型请求、权限等待、工具执行都跟着停
+    controller: AbortController | null                          // 当前运行的取消器：stop() abort 它，模型请求、before-ask / tool-call 等待、工具执行都跟着停
     running: Promise<unknown> | null                            // 当前运行（send 或 compact）
     warned: Set<string>                                         // 已提醒过的警告，避免每轮重复
 }

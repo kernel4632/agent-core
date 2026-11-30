@@ -51,7 +51,7 @@ const LABEL = { image: '图片', audio: '音频', video: '视频', file: '文件
 // 这一轮发出去的工具描述（名字 → 描述 + 参数），只用于估算 token，build 不关心执行器。
 export type ToolSchemas = Record<string, { description: string; parameters: JSONSchema7 }>
 
-// build 的结果：可以直接交给 model/ask 的 system + messages，以及估算和是否超长（诊断字段给 onInject / compact-end 事件）。
+// build 的结果：可以直接交给 model/ask 的 system + messages，以及估算和是否超长（诊断字段给 before-ask / compact-end 事件）。
 export interface Built {
     system: string | undefined
     messages: ModelMessage[]

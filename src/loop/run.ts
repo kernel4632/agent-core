@@ -9,16 +9,13 @@ run 的一轮（循环直到 decide 说结束，不设最大轮数）：
 1. 现读工具：agent.tools 里的每个工具对象过一遍 tools/shape.verify，拿到这一刻的快照（getter 也在这时读，文件改了就是新值），
    不合格的（含坏工具文件）和重名的跳过并发 warning（同一条只警告一次），合成这一轮的工具描述表；
 2. context/build 现拼上下文；over 为 true 就调 compact('auto') 后重新 build——"何时压"只在这里判断一处；
-3. onInject 问宿主要不要临时附一句话；连同上一轮 decide 给的提醒，只挂在这一次请求上，不写进 history；
-4. model/ask 问模型（它的请求事件转给 onEvent）；拿到真实 usage 后用 utils/tokens.calibrate 校准 state.ratios；
-   模型报 kind 'overflow'（上下文超长）时强制 compact('overflow') 一次再重发，最多 3 次；
-   每条 request-error 事件（每次重试前的、最终抛出的、超长的）都先追加一条 role:'error' 再转给宿主（正文就是事件里的 message，和上一条相同就不重复）；
-   用户 stop() / 取消不记。重试仍是无限的，ask 和 retry 不碰 history，记录全在这里；
-5. 把回复（assistant 消息）追加进 history，并挂上 ask 给的请求记录 request（模型、开始时间、首字 / 完整耗时、用量）；
-6. 无效调用（参数解析失败 / 工具不存在）不问权限、不执行，直接写"调用无效"结果，
-   让模型看到原因自己改；其余逐个问 onPermission（没有回调 = 无人值守，直接放行；严格 true 才放行，返回非布尔值发 warning 一次），
-   被拒绝的直接写拒绝结果；放行的先各发一条 tool-run（等宿主回调跑完），再交给 tools/run 全部并行执行
-   （stop() 时 tools/run 不等工具停下，立刻给出"已取消"）；
+3. 每次问模型前发 before-ask（会被等待）：宿主可 e.inject(文字或消息)，连同上一轮 decide 的提醒，只挂在这一次请求上，不写 history；
+4. model/ask 问模型（请求事件转给 onEvent；tool-call 先扣住，等写入 history 后再发）；拿到真实 usage 后校准 state.ratios；
+   模型报 kind 'overflow' 时强制 compact('overflow') 一次再重发，最多 3 次；
+   每条 request-error 都先追加一条 role:'error' 再转给宿主，相同的不重复；用户 stop() 不记；
+5. 把回复（assistant 消息）追加进 history，并挂上 ask 给的请求记录 request；
+6. 对每个工具调用发一条会被等待的 tool-call（带 deny）：不调用就放行；无效调用只通知不执行；
+   被拒绝的写拒绝结果；放行的先各发一条 tool-run，再交给 tools/run 并行执行（stop() 时不等工具停下）；
 7. 结果按调用顺序追加进 history（tool 消息），并发 tool-result 事件，再等 step 事件跑完；
 8. loop/decide 判断：继续、带提醒继续、或结束。
 
@@ -58,7 +55,7 @@ function add(total: Usage, usage: Usage): void {
 run：按文件头的八步跑完一次 send，返回最终结果。
 
 - 每一轮都从 state 现读 config / history / tools，宿主运行中改它们，下一轮立即生效；
-- 宿主回调一律经 utils/errors.tell 调用：回调抛错或返回被拒绝的 Promise 都不影响循环；只有 tool-run / step 事件会等它跑完；
+- 宿主回调一律经 utils/errors.tell 调用：回调抛错或返回被拒绝的 Promise 都不影响循环；message / tool-run / step / tool-call / before-ask 会等它跑完；
 - 返回的 text 是最后一次模型回复的正文，steps 是这次 run 问了模型几轮，usage 是全部请求（含压缩请求）的合计，
   output 是结构化输出（config.output 有值时）；和回调里实时给出的内容一致；
 - 连续不调工具的计数 idle、提醒文字、用量合计都是这次调用的局部变量，不进 state。
@@ -95,19 +92,11 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
             let built = build(state, schemas, callbacks.onEvent)
             if (built.over) { add(usage, (await compact(state, callbacks, 'auto')).usage); built = build(state, schemas, callbacks.onEvent) }
 
-            // --- 3. 宿主要不要临时插一句：放在压缩之后，拿到的才是这一轮真正的估算；钩子坏了就当不注入 ---
-            let injected = ''
-            if (callbacks.onInject) {
-                try { const text = await callbacks.onInject({ tokens: built.tokens, budget: built.budget, compactThreshold: built.threshold, ratio: built.ratio, ratioSource: built.ratioSource }); injected = typeof text === 'string' ? text.trim() : '' } catch { injected = '' }
-            }
-            const prompt = [reminder, injected].filter(Boolean).join('\n\n')
-            reminder = ''
-
-            // --- 4. 问模型；模型说"窗口放不下"时强制压缩再重发，最多 OVERFLOW_RETRIES 次；每个错误都记进 history ---
+            // --- 3–4. 每次问模型前发 before-ask（可 inject）；ask 的 tool-call 先扣住，写完 history 再带 deny 发出 ---
             const name = typeof config.model === 'string' ? config.model : (config.model as { modelId?: string }).modelId
-            // 请求事件原样转给宿主；request-error 先记进 history（重试的记 attempt，放弃的记 final），再通知宿主。
             // request-error 必须在这个同步回合里转给宿主（ask 不等待 onEvent）。若这里 await record，compact-start 会插到 request-error 前面。
             const relay = (event: Event) => {
+                if (event.type === 'tool-call') return                     // 扣住：等 assistant 写入 history 后再发，并带上 deny。
                 if (event.type === 'request-error' && !signal.aborted) {
                     const { message, ...error } = event.error
                     void record(state.history, { role: 'error', content: message, request: { ...error, model: name, protocol: config.protocol ?? 'chat', ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
@@ -115,8 +104,30 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 return emit(event)
             }
             let reply: Reply
+            let pending = reminder
+            reminder = ''
             for (let attempt = 0; ; attempt += 1) {
-                const messages: ModelMessage[] = prompt ? [...built.messages, { role: 'user', content: prompt }] : built.messages // 临时提醒不进 history。
+                const extras: ModelMessage[] = []
+                const texts: string[] = pending ? [pending] : []
+                pending = ''
+                if (!signal.aborted) {
+                    let stop = () => {}
+                    const abort = new Promise<void>(resolve => { stop = () => resolve(); signal.addEventListener('abort', stop, { once: true }) })
+                    try {
+                        await Promise.race([emit({
+                            type: 'before-ask',
+                            tokens: built.tokens, budget: built.budget, compactThreshold: built.threshold,
+                            ratio: built.ratio, ratioSource: built.ratioSource,
+                            inject(value) {
+                                if (typeof value === 'string') { const text = value.trim(); if (text) texts.push(text) }
+                                else if (value) extras.push(value)
+                            },
+                        }), abort])
+                    } finally { signal.removeEventListener('abort', stop) }
+                }
+                if (signal.aborted) throw cancelled()
+                const prompt = texts.join('\n\n')
+                const messages: ModelMessage[] = [...built.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : [])]
                 const request: AskRequest = {
                     model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
                     cache: config.cache, provider: config.provider, maxTokens: config.maxTokens, stream: config.stream, includeUsage: config.includeUsage,
@@ -142,33 +153,25 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
             const last = reply.messages.findLastIndex(message => message.role === 'assistant')
             for (const [index, message] of reply.messages.entries()) await record(state.history, index === last ? { ...message, request: reply.request } as Draft : message, callbacks.onEvent)
 
-            // --- 6. 权限：逐个问宿主（并行问），等待期间 stop() 一到就不再等（宿主钩子可能永远不返回）---
-            // verdict：true 放行；false 拒绝；'invalid' 调用本身无效（不问权限、不执行）。
-            const verdicts = await Promise.all(reply.toolCalls.map(async (call): Promise<boolean | 'invalid'> => {
-                if (call.invalid !== undefined) return 'invalid'               // 无效调用问用户也没意义：执行不了。
-                if (signal.aborted) return false                               // 已停止：不再问，下面按"已取消"写结果。
-                if (!callbacks.onPermission) return true                       // 没有回调 = 无人值守，直接放行。
+            // --- 6. 对每个调用发 tool-call（带 deny，会被等待）；不调用 deny 就放行。stop() 一到就不再等。---
+            const denied = new Map<string, string>()
+            await Promise.all(reply.toolCalls.map(async call => {
+                const event = { type: 'tool-call' as const, call, deny(reason?: string) { if (call.invalid === undefined) denied.set(call.toolCallId, reason?.trim() || '工具执行被用户拒绝') } }
+                if (call.invalid !== undefined || signal.aborted) { await emit(event); return }
                 let stop = () => {}
-                const abort = new Promise<'aborted'>(resolve => { stop = () => resolve('aborted'); signal.addEventListener('abort', stop, { once: true }) })
-                try {
-                    const verdict = await Promise.race([Promise.resolve(callbacks.onPermission(call)), abort])
-                    if (verdict !== 'aborted' && typeof verdict !== 'boolean' && !internal.warned.has('permission')) {
-                        internal.warned.add('permission')
-                        void emit({ type: 'warning', message: `onPermission 应返回 true / false，实际返回了 ${typeof verdict}；按拒绝处理` })
-                    }
-                    return verdict === true                                  // 严格 true 才放行。
-                } finally { signal.removeEventListener('abort', stop) }       // 每次都摘掉监听：一次运行里问上千次权限也不会堆积。
+                const abort = new Promise<void>(resolve => { stop = () => resolve(); signal.addEventListener('abort', stop, { once: true }) })
+                try { await Promise.race([emit(event), abort]) } finally { signal.removeEventListener('abort', stop) }
             }))
-            const allowed = reply.toolCalls.filter((_, index) => verdicts[index] === true)
-            await Promise.all(allowed.map(call => emit({ type: 'tool-run', toolCallId: call.toolCallId, toolName: call.toolName }))) // 宿主准备好再开跑
+            const allowed = reply.toolCalls.filter(call => call.invalid === undefined && !signal.aborted && !denied.has(call.toolCallId))
+            await Promise.all(allowed.map(call => emit({ type: 'tool-run', toolCallId: call.toolCallId, toolName: call.toolName })))
             const ran = await execute(allowed, tools, { signal, limit: config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }) })
 
             // --- 7. 结果按调用顺序写回（被拒绝的写拒绝结果，被打断的写"已取消"）---
-            const results: ToolResult[] = reply.toolCalls.map((call, index) => verdicts[index] === true
+            const results: ToolResult[] = reply.toolCalls.map(call => allowed.includes(call)
                 ? ran[allowed.indexOf(call)]!
-                : verdicts[index] === 'invalid' ? { ...call, output: { type: 'error-text', value: `工具调用无效：${call.invalid}` }, error: call.invalid }
-                : signal.aborted ? { ...call, output: { type: 'error-text', value: '工具执行已取消' }, error: '工具执行已取消', cancelled: true }
-                : { ...call, output: { type: 'execution-denied', reason: '工具执行被用户拒绝' } })
+                : call.invalid !== undefined ? { ...call, output: { type: 'error-text' as const, value: `工具调用无效：${call.invalid}` }, error: call.invalid }
+                : signal.aborted ? { ...call, output: { type: 'error-text' as const, value: '工具执行已取消' }, error: '工具执行已取消', cancelled: true }
+                : { ...call, output: { type: 'execution-denied' as const, reason: denied.get(call.toolCallId) || '工具执行被用户拒绝' } })
             for (const result of results) {
                 await record(state.history, { role: 'tool', content: [{ type: 'tool-result', toolCallId: result.toolCallId, toolName: result.toolName, output: result.output as any }] }, callbacks.onEvent)
                 void emit({ type: 'tool-result', result })

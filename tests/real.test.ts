@@ -43,7 +43,7 @@ afterAll(() => { for (const relay of relays.values()) relay.stop() })
 // 场景公共参数：Agent.LLM.ask 用 request()，Agent.create 用 config()；重试最多 1 次、单次 5 分钟（录制时防止无限重试烧额度）。
 const base = (m: Target, scenario: string) => ({ model: m.model, protocol: m.protocol, baseURL: relayOf(m.port).url(m.protocol, m.model, scenario, m.base), apiKey: KEY, maxTokens: 400 })
 const request = (m: Target, scenario: string, extra: Partial<AskRequest> = {}): AskRequest => ({ ...base(m, scenario), messages: [], retry: { maxTries: 1, timeout: 400_000, baseDelay: 10 }, ...extra })
-const config = (m: Target, scenario: string, extra: Partial<Config> = {}): Config => ({ ...base(m, scenario), retryMaxTries: 1, requestTimeout: 400_000, retryBaseDelay: 10, noToolRounds: 1, ...extra })
+const config = (m: Target, scenario: string, extra: Partial<Config> = {}): Config => ({ ...base(m, scenario), retryMaxTries: 1, requestTimeout: 400_000, retryBaseDelay: 10, loop: { idleRounds: 1 }, ...extra })
 const user = (content: string) => [{ role: 'user' as const, content }]
 // 收集事件，返回按类型拼好的流式全文，用来和返回值逐字核对。
 const collect = (events: Event[] = []) => ({ events, onEvent: (event: Event) => void events.push(event), joined: (type: 'text' | 'reasoning') => events.map(one => (one.type === 'text' || one.type === 'reasoning') && one.type === type && !one.compact ? one.text : '').join('') })
@@ -133,8 +133,8 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
 
     test('text-tools：文字工具模式，history 里仍是标准 tool-call 块', async () => {
         const { onEvent, joined } = collect()
-        const agent = Agent.create({ ...config(m, 'text-tools', { textTools: true, noToolRounds: 2, maxTokens: m.toolTokens ?? 400 }), tools: dir })
-        // claude 常要提醒一次才开始调用，故 noToolRounds 2；听话的模型会"回答→被提醒→再调一次"永不收尾（见报告），第 10 轮强停省额度。
+        const agent = Agent.create({ ...config(m, 'text-tools', { textTools: true, loop: { idleRounds: 2 }, maxTokens: m.toolTokens ?? 400 }), tools: dir })
+        // claude 常要提醒一次才开始调用，故 idleRounds 2；听话的模型会"回答→被提醒→再调一次"永不收尾（见报告），第 10 轮强停省额度。
         const answer = await agent.send('先用 add 计算 1+2，拿到结果后再用 add 把这个结果加 3。必须一步一步调用工具，不要心算，最后只回复最终数字。', { onEvent: event => { onEvent(event); if (event.type === 'step' && event.step >= 10) agent.stop() } })
         const values = parts(agent.history, 'tool-result').map((part: any) => part.output.value)
         expect([values[0], values.includes(6)]).toEqual([3, true])                       // 真的一步步算了（模型偶尔重复调用；最终回答可能被提醒轮覆盖成空）

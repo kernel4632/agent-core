@@ -126,7 +126,7 @@ export async function ask(request: AskRequest, onEvent?: (event: Event) => unkno
                 else if (event.type === 'reasoning-delta') { thoughts.push(event.text); emit({ type: 'reasoning', text: event.text }) }
                 else if (event.type === 'tool-input-start' && !spec) emit({ type: 'tool-input-start', toolCallId: event.id, toolName: event.toolName })
                 else if (event.type === 'tool-input-delta' && !spec) emit({ type: 'tool-input', toolCallId: event.id, delta: event.delta })
-                else if (event.type === 'tool-call' && !spec) emit({ type: 'tool-call', call: { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input, ...(event.invalid ? { invalid: event.error?.message || '参数无法解析，或这个工具不存在' } : {}) } })
+                else if (event.type === 'tool-call' && !spec) emit({ type: 'tool-call', call: { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input, ...(event.invalid ? { invalid: event.error?.message || '参数无法解析，或这个工具不存在' } : {}) }, deny() {} })
                 else if (event.type === 'error') failure = event.error            // 供应商自己报的错是一个事件，不接住会被当成正常回答。
             }
             if (failure) throw failure                                            // 带着 statusCode 等字段先抛，别被换成丢了字段的二次错误。
@@ -158,7 +158,7 @@ export async function ask(request: AskRequest, onEvent?: (event: Event) => unkno
             }
         }
 
-        if (spec || !stream) for (const call of toolCalls) emit({ type: 'tool-call', call }) // 流式原生调用已经边写边推过了，这里只补其余情况。
+        if (spec || !stream) for (const call of toolCalls) emit({ type: 'tool-call', call, deny() {} }) // 流式原生调用已经边写边推过了，这里只补其余情况。deny 在 LLM.ask 里是空操作，循环会重新发出带真正 deny 的事件。
 
         // --- 5. 用量补齐五个字段：各家给的不一定齐全，缺的按 0，不让 undefined 把宿主的合计变成 NaN ---
         const raw = (result.usage ?? {}) as Record<string, any>

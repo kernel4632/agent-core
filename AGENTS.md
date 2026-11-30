@@ -55,9 +55,9 @@
   **缩写全大写**：`LLM`、`MCP`、`IPC`。配置字段和回调（`onX`）是属性 / 事件，不受这条约束。
 - **一个 Agent 实例就是一段对话。** 核心里没有"会话 / session"概念，`id` 只给宿主区分实例用，核心不读它；多段对话就建多个实例。
 - **宿主回调一律经 `utils/errors.tell` 调用**：同步抛错和被拒绝的 Promise 都吞掉（Bun 遇到未处理的拒绝会退出进程）；
-  需要宿主先做完的事件（`message`、`tool-run`、`step`）就 `await tell(...)`，其余事件（流式片段、`tool-output` 等）用 `void tell(...)`。
-- **宿主回调只有三个。** `onEvent` 是全部通知（按 `type` 区分的纯数据，宿主可原样经 SSE 转发），`onPermission` / `onInject` 是"问宿主要答案"。
-  新的通知只加一种 `Event`，不加新回调；同一件真实发生的事只发一条事件，有什么推什么（例如调用写完由 ask 发 `tool-call`，放行后马上执行由 loop 发 `tool-run`，是两件事）。
+  需要宿主先做完的事件（`message`、`before-ask`、`tool-call`、`tool-run`、`step`）就 `await tell(...)`，其余事件（流式片段、`tool-output` 等）用 `void tell(...)`。
+- **宿主回调只有 `onEvent` 一个。** 通知和作答都走事件：`before-ask.inject`、`tool-call.deny` 是事件对象上的方法（不会随 SSE 序列化）；其余事件按 `type` 区分的纯数据，宿主可原样转发。
+  新的通知只加一种 `Event`，不加新回调；同一件真实发生的事只发一条事件。循环会扣住 ask 中途发出的 `tool-call`，等 assistant 写入 history 后再发一条带真正 `deny` 的。
 - **history 永远完整、发不出去的东西在 build 里处理。** 没开的媒体换占位文字、坏消息跳过并警告，不报错、不改 history
   （用户随时可能换模型，原件要留着）。
 - **坏工具不拖住对话。** 每轮 `verify` 每个工具对象，不合格的（含 getter 抛错的坏工具文件）、重名的跳过并发一次 `warning`，其余照常。
