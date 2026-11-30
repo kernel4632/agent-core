@@ -37,18 +37,22 @@
 ## 代码结构规则（issue #30）
 
 - **TypeScript，运行在 Bun 上**（engines `bun >= 1.4.4`）。源码在 `src/`，包入口是根目录 `index.ts`，脚本在 `scripts/*.ts`。
-- **Agent 是唯一的状态持有者。** 公开字段 `config / history / tools / MCP（list / open / close） / contextRatio / ratios / id`，私有 `#internal`（子进程、工具缓存、MCP 连接、取消器、警告去重）。
+- **Agent 是唯一的状态持有者。** 公开字段 `config / history / tools / contextRatio / ratios / id`，私有 `#internal`（取消器、当前运行、警告去重）。
   **模块里不允许有任何可变的顶层状态**，需要状态就放进 `#internal`、作为参数往下传。
 - **loop 是 history 唯一的写入者**；history 只增不删（压缩只追加 `role: 'compact'`）。
 - **导入只往下指：** `agent > loop > {context, model, tools} > history > utils > types`。同层能力模块（context / model / tools）互不导入，
   不允许循环导入。`bun run check` 里的 `scripts/check-imports.ts` 负责检查。
-- **工具只认文件路径。** 插件、技能、渲染、开关都是宿主的概念，不进核心。工具子进程一律用 `process.execPath` 启动，不写死 `bun`。
+- **核心只认工具对象** `{ name, description, parameters, run(args, { signal, toolCallId, onOutput }), timeout?, toModelOutput? }`。
+  工具从哪来（内存、文件、MCP）核心不管：读文件的 `Tools.load` 是包里另外导出的辅助函数，核心循环不导入它；MCP 由宿主自己包成工具对象，不进核心。
+  插件、技能、渲染、开关同样是宿主的概念。工具子进程一律用 `process.execPath` 启动，不写死 `bun`。
+- **`stop()` 立即生效、不等工具。** 每次 `run` 拿到一个 `AbortSignal`，核心让 `run` 和 abort / 超时赛跑，先到先算，晚到的结果丢掉；
+  能强杀的（工具文件的子进程）听 signal 自己 SIGKILL，核心不持有任何子进程集合。
 - **默认值在读取处套用**，不在构造时写回 config。
-- **宿主改状态、下一轮生效。** 开关类能力（`media`、`reasoning`、`MCP.list[].enabled`、`tools` 路径）都做成宿主可改的状态，每轮现读；
-  需要"立即"语义的才加方法（`stop()`、`MCP.close()`），方法也要返回能确认结果的值。
-- **命名：方法一律是"名字.动词"，只用一个动词**（`agent.send`、`agent.MCP.close`、`Agent.LLM.ask`），不写 `closeMcp` 这种动宾连写；
-  需要区分对象就挂到一个名字下面（`MCP.open` / `MCP.close`）。模块内部的函数同样只用一个词（`kill`、`close`、`check`）。
-  **缩写全大写**：`MCP`、`LLM`、`MCPServer`、`MCPClients`。配置字段和回调（`onX`）是属性 / 事件，不受这条约束。
+- **宿主改状态、下一轮生效。** 开关类能力（`media`、`reasoning`、`tools`）都做成宿主可改的状态，每轮现读（工具对象的 name / description / parameters 也每轮现读，可以是 getter）；
+  需要"立即"语义的才加方法（`stop()`），方法也要返回能确认结果的值。
+- **命名：方法一律是"名字.动词"，只用一个动词**（`agent.send`、`Tools.load`、`Agent.LLM.ask`），不写 `loadTools` 这种动宾连写；
+  需要区分对象就挂到一个名字下面（`Tools.load`、`LLM.ask`）。模块内部的函数同样只用一个词（`spawn`、`read`、`verify`）。
+  **缩写全大写**：`LLM`、`MCP`、`IPC`。配置字段和回调（`onX`）是属性 / 事件，不受这条约束。
 - **一个 Agent 实例就是一段对话。** 核心里没有"会话 / session"概念，`id` 只给宿主区分实例用，核心不读它；多段对话就建多个实例。
 - **宿主回调一律经 `utils/errors.tell` 调用**：同步抛错和被拒绝的 Promise 都吞掉（Bun 遇到未处理的拒绝会退出进程）；
   需要宿主先做完的事件（`message`、`tool-run`、`step`）就 `await tell(...)`，其余事件（流式片段、`tool-output` 等）用 `void tell(...)`。
@@ -56,9 +60,7 @@
   新的通知只加一种 `Event`，不加新回调；同一件真实发生的事只发一条事件，有什么推什么（例如调用写完由 ask 发 `tool-call`，放行后马上执行由 loop 发 `tool-run`，是两件事）。
 - **history 永远完整、发不出去的东西在 build 里处理。** 没开的媒体换占位文字、坏消息跳过并警告，不报错、不改 history
   （用户随时可能换模型，原件要留着）。
-- **外部能力不拖住对话。** MCP 完全异步：`connect` 是同步函数，只开连 / 关连并返回此刻 ready 的工具，请求、`send`、`stop()` 从不等连接；
-  连上后下一次请求就带上它的工具。失败只记在连接记录上（status failed + error），不发警告、不自动重连；
-  `await MCP.open(name)` 是唯一会等连接的地方：它重新连并把 `connected` / `error` 直接返回给亲自打开它的用户。
+- **坏工具不拖住对话。** 每轮 `verify` 每个工具对象，不合格的（含 getter 抛错的坏工具文件）、重名的跳过并发一次 `warning`，其余照常。
 - **不要把函数拆散。** 只有真的被多处复用时才抽辅助函数；一个文件约 100–200 行，注释（中文）和代码差不多一样多。
   超过 200 行要有理由；自然很小的文件可以少于 100 行。
 

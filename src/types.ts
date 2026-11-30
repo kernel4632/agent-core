@@ -7,14 +7,13 @@
 分组：
 1. 配置（Config 及其子项）——宿主随时可改，下一轮生效；
 2. 历史消息（Message）——AI SDK 标准消息 + id（assistant 和 compact 另带请求记录 RequestRecord），外加 compact / error 两种自定义 role；
-3. 工具（ToolDefinition 工具文件契约、ToolMeta 元数据、MCPServer 连接配置、调用与结果）；
+3. 工具（Tool 工具对象、ToolContext 执行上下文、调用与结果）；
 4. 问模型（AskRequest / Reply）——Agent.LLM.ask 的公开契约；
 5. 回调与返回值（Callbacks / Event / Answer）；
 6. 运行时状态（State / Internal）——loop 通过参数拿到它，从不导入 agent。
 */
 
-import type { AssistantModelMessage, LanguageModel, ModelMessage, UserContent, Tool, JSONSchema7 } from 'ai'
-import type { Subprocess } from 'bun'
+import type { AssistantModelMessage, LanguageModel, ModelMessage, UserContent, JSONSchema7 } from 'ai'
 
 // ---------- 1. 配置 ----------
 
@@ -111,29 +110,25 @@ export type Draft = Message extends infer M ? (M extends Message ? Omit<M, 'id'>
 
 // ---------- 3. 工具 ----------
 
-// 工具文件的默认导出：零依赖（不依赖 agent-core）的纯定义，读起来像文档。一个文件一个工具。
-export interface ToolDefinition {
+// 工具对象：核心只认这一种工具。来源（内存里直接写、Tools.load 读文件、宿主自己接的 MCP）核心一概不管。
+// 每轮请求前现读 name / description / parameters（可以是 getter），所以对象的内容变了下一轮就生效。
+// 工具文件的默认导出也是这个形状：零依赖（不依赖 agent-core）的纯定义，一个文件一个工具。
+export interface Tool {
     name: string
     description: string
     parameters: JSONSchema7                                   // 只收 JSON Schema
-    run: (args: any) => unknown | Promise<unknown>            // 只有 args；停止 = 直接杀子进程
+    run: (args: any, context: ToolContext) => unknown         // 可以是 async 函数或生成器（生成器只在工具文件里支持）
     toModelOutput?: (options: { output: unknown; input: unknown; toolCallId: string }) => unknown // 可选：把结果改写成给模型看的输出块（与 AI SDK 同签名）
     timeout?: number                                          // 可选：单次执行超时（毫秒）
 }
 
-// 子进程读回来的元数据：除了 run 以外的全部，加上来源路径和读取时的修改时间。
-export interface ToolMeta {
-    name: string
-    description: string
-    parameters: JSONSchema7
-    timeout?: number
-    path: string        // 工具文件的绝对路径，宿主据此映射回插件
-    mtime: number       // 读取时的文件修改时间，缓存命中判据
+// run 的第二个参数。signal 在 stop() 或超时时 abort：愿意配合的工具自己监听；不配合的核心也不等它，结果直接丢掉。
+// onOutput 把实时进度交给宿主（tool-output 事件）；工具文件的 console.log 等输出由子进程自动转过来。
+export interface ToolContext {
+    signal: AbortSignal
+    toolCallId: string
+    onOutput: (stream: 'stdout' | 'stderr', data: string) => void
 }
-
-// MCP 连接配置：核心负责连接，工具名加 `${name}_` 前缀。默认 Streamable HTTP，老服务器用 sse。
-// enabled: false = 临时关闭（每轮现读：断开连接、工具下一轮消失；改回 true 下一轮重连），省略视为 true。
-export interface MCPServer { name: string; url: string; headers?: Record<string, string>; transport?: 'http' | 'sse'; enabled?: boolean }
 
 // 模型发出的一次工具调用。invalid 有值表示这次调用本身不合法（参数解析失败、不符合 schema、文字工具写坏），
 // 值是原因：loop 不问权限、不执行，直接把原因作为错误结果交给模型重写。
@@ -145,7 +140,6 @@ export interface ToolResult extends ToolCall {
     error?: string
     stop?: boolean
     cancelled?: boolean   // 被 stop() 打断：补一条"已取消"，保证 history 不坏
-    path?: string         // 普通工具的来源文件；MCP 工具没有
 }
 
 // ---------- 4. 问模型 ----------
@@ -196,39 +190,20 @@ export type Reason = 'finished' | 'no-tool' | 'tool-stop'
 // send 的返回值：和回调里实时反馈的内容一致。steps 是这次 send 发给模型的轮数（重试算同一轮，压缩不算）。
 export interface Answer { reason: Reason; text: string; steps: number; usage: Usage; output?: unknown }
 
-// stop() 的结果：只在本实例的子进程全部退出、当前运行（send / compact）已经收尾之后才兑现。
+// stop() 的结果：只在当前运行（send / compact）已经收尾、history 已经补完之后才兑现。
 export interface Stopped {
     stopped: true          // 固定为 true：拿到这个值就说明已经完全停下
     wasRunning: boolean    // 调用时是否有运行在进行（没有时 stop 什么也不用做）
-    killed: number         // 被杀掉的工具子进程数（均已确认退出）
-}
-
-// MCP.close / MCP.open 的结果。
-export interface MCPToggle {
-    name: string
-    found: boolean         // MCP.list 里有没有这个名字；没有就什么也没改
-    enabled: boolean       // 改完之后的 enabled
-    closed?: boolean       // 仅 MCP.close：是否真的断开了一条已连上的连接（连接中 / 失败的记录则为 false）
-    connected?: boolean    // 仅 MCP.open：连接结果出来后是否已连上
-    error?: string         // 仅 MCP.open：没连上的原因（连接失败、超时、等待期间被关掉）
-}
-
-// agent.MCP：MCP 连接的宿主入口。list 是活配置（每轮现读，可原地增删，也可整份换成新数组）；
-// open / close 是需要"立即"语义的两个动作，按 name 找 list 里的元素。
-export interface MCP {
-    list: MCPServer[]
-    open: (name: string) => Promise<MCPToggle>        // enabled 置 true 并开连，等这一条的连接结果（只有调用方等，请求不等）
-    close: (name: string) => Promise<MCPToggle>       // enabled 置 false，并立即断开
 }
 
 // decide 的判断结果：继续、挂一条临时提醒后继续、或结束并给出原因。
 export type Decision = { action: 'continue' } | { action: 'remind'; reminder: string } | { action: 'end'; reason: Reason }
 
 // 每次 send 传入的回调，全部可选。只分两类：onEvent 是"告诉宿主发生了什么"（全部通知走这一个入口），
-// onPermission / onInject 是"问宿主要一个答案"。渲染 / 钩子由宿主按 path 分发到插件。
+// onPermission / onInject 是"问宿主要一个答案"。要知道调用的是哪个工具对象，按 toolName 在 agent.tools 里找。
 export interface Callbacks {
     onEvent?: (event: Event) => unknown                                                  // 返回 Promise 时，只有 message / tool-run / step 会被等待
-    onPermission?: (call: ToolCall & { path?: string }) => boolean | Promise<boolean>   // 必须严格返回布尔值，非 true 一律拒绝
+    onPermission?: (call: ToolCall) => boolean | Promise<boolean>                       // 必须严格返回布尔值，非 true 一律拒绝
     onInject?: (info: { tokens: number; budget: number; compactThreshold: number; ratio: number; ratioSource: RatioSource }) => string | undefined | Promise<string | undefined>
 }
 
@@ -255,14 +230,14 @@ export type Event =
     | { type: 'tool-input-start'; toolCallId: string; toolName: string }                          // 模型开始写一个工具调用（只在流式原生工具时有）
     | { type: 'tool-input'; toolCallId: string; delta: string }                                   // 调用参数的原始文字片段（JSON 还没写完）
     | { type: 'tool-call'; call: ToolCall }                                                       // 调用写完：完整参数；invalid 有值 = 调用本身无效（不会执行）
-    | { type: 'tool-run'; toolCallId: string; toolName: string; path?: string }                   // 会被等待：权限已放行，工具马上开始执行
-    | { type: 'tool-output'; toolCallId: string; stream: 'stdout' | 'stderr'; data: string }      // 工具子进程的实时输出
+    | { type: 'tool-run'; toolCallId: string; toolName: string }                                  // 会被等待：权限已放行，工具马上开始执行
+    | { type: 'tool-output'; toolCallId: string; stream: 'stdout' | 'stderr'; data: string }      // 工具的实时输出（context.onOutput；工具文件的输出自动转来）
     | { type: 'message'; message: Message }                                                       // 会被等待：刚写进 history 的完整消息（含真实 id）；重复的 error 不发
     | { type: 'tool-result'; result: ToolResult }                                                 // 工具结果（已写进 history；紧跟对应的 message）
     | { type: 'step'; step: number; reply: Reply; results: ToolResult[] }                         // 会被等待：这一轮已写进 history，宿主可在这里安全持久化
     | { type: 'compact-start'; reason: CompactReason }                                            // 开始压缩
     | ({ type: 'compact-end' } & CompactInfo)                                                     // 压缩完成：总结已写进 history
-    | { type: 'warning'; path?: string; message: string }                                         // 坏工具文件被跳过、history 里有发不出去的消息等
+    | { type: 'warning'; message: string }                                                        // 坏工具（含坏工具文件）、重名工具被跳过，history 里有发不出去的消息等
 
 // 压缩完成的通知：为什么压、总结正文、压缩前后的估算，以及估算是怎么来的（排查"为什么压"用）。
 export interface CompactInfo {
@@ -279,8 +254,8 @@ export interface CompactInfo {
     usage: Usage           // 这一笔压缩请求的用量
 }
 
-// Agent.create 的入参：配置平铺，另带 id、初始 history、工具路径与 MCP 连接。
-export type CreateOptions = Config & { id?: string; history?: Message[]; tools?: string[]; MCP?: MCPServer[]; contextRatio?: number; ratios?: Record<string, number> }
+// Agent.create 的入参：配置平铺，另带 id、初始 history 和工具对象。
+export type CreateOptions = Config & { id?: string; history?: Message[]; tools?: Tool[]; contextRatio?: number; ratios?: Record<string, number> }
 
 // send 的输入：一句话或内容块数组；省略 = 从当前历史继续。
 export type Input = string | Exclude<UserContent, string>
@@ -289,23 +264,9 @@ export type Input = string | Exclude<UserContent, string>
 
 // 不公开的内部状态：只存在于 Agent 实例里，作为参数传给 loop / tools，绝不放在模块里。
 export interface Internal {
-    procs: Set<Subprocess>                                      // 本实例正在跑的子进程，stop() 全杀
-    toolCache: Map<string, ToolMeta>                            // 路径 → 元数据，mtime 变了就重读
-    MCPClients: Map<string, MCPClient>                          // name → MCP 连接（连接中 / 已连上 / 失败）
-    controller: AbortController | null                          // 当前运行的取消器
+    controller: AbortController | null                          // 当前运行的取消器：stop() abort 它，模型请求、权限等待、工具执行都跟着停
     running: Promise<unknown> | null                            // 当前运行（send 或 compact）
     warned: Set<string>                                         // 已提醒过的警告，避免每轮重复
-}
-
-// 一条 MCP 连接的记录：连接在后台进行，轮次从不等它，只读它此刻的状态。
-// failed 的记录一直留着，不发警告、不自动重试；用户 MCP.open（或改配置 / 切 enabled）才会重连。
-export interface MCPClient {
-    key: string                                       // url + headers + transport，变了就重建
-    status: 'connecting' | 'ready' | 'failed'
-    tools: Record<string, Tool>                       // ready 之后才有内容
-    error?: string                                    // failed 时的原因（MCP.open 返回给用户看）
-    pending: Promise<void>                            // 这次连接的后台任务（永不拒绝）；只有 MCP.open 会等它
-    close: () => Promise<void>                        // 断开；连接中调用时，连上后立即关掉
 }
 
 // loop 看到的状态：公开字段每次读取都取 Agent 上的最新值（宿主可整份替换），internal 是私有部分。
@@ -313,8 +274,7 @@ export interface State {
     readonly id: string
     readonly config: Config
     readonly history: Message[]
-    readonly tools: string[]
-    readonly MCP: MCPServer[]                                   // agent.MCP.list
+    readonly tools: Tool[]
     contextRatio: number | undefined
     readonly ratios: Record<string, number>
     readonly internal: Internal

@@ -21,9 +21,9 @@ describe('结束原因', () => {
     })
 
     test('连续 noToolRounds 轮不调工具：第 N-1 轮后挂临时提醒（不进 history），第 N 轮结束为 no-tool', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model, calls } = script([{ text: '一' }, { text: '二' }, { text: '三' }])
-        const agent = Agent.create({ model, tools: [dir], stream: false, noToolPrompt: '请用工具' })
+        const agent = Agent.create({ model, tools: dir, stream: false, noToolPrompt: '请用工具' })
         const answer = await agent.send('hi')
         expect(answer.reason).toBe('no-tool')
         expect(calls.length).toBe(3)
@@ -33,31 +33,31 @@ describe('结束原因', () => {
     })
 
     test('工具返回 { stop: true } 时结束为 tool-stop', async () => {
-        const dir = tools({ 'end.ts': tool('end', "return { output: '完成', stop: true }") })
+        const dir = await tools({ 'end.ts': tool('end', "return { output: '完成', stop: true }") })
         const { model } = script([{ calls: [{ name: 'end' }] }, { text: '不该走到这里' }])
-        const agent = Agent.create({ model, tools: [dir], stream: false })
+        const agent = Agent.create({ model, tools: dir, stream: false })
         expect((await agent.send('hi')).reason).toBe('tool-stop')
         expect(results(agent.history)[0].output).toEqual({ type: 'text', value: '完成' })
     })
 })
 
 describe('宿主改状态，下一轮生效', () => {
-    test('运行中增删工具路径：下一次请求的工具表立即变化', async () => {
-        const one = tools({ 'a.ts': tool('a', 'return 1') })
-        const two = tools({ 'b.ts': tool('b', 'return 2') })
+    test('运行中整份替换 agent.tools：下一次请求的工具表立即变化', async () => {
+        const one = await tools({ 'a.ts': tool('a', 'return 1') })
+        const two = await tools({ 'b.ts': tool('b', 'return 2') })
         const { model, calls } = script([{ calls: [{ name: 'a' }] }, { calls: [{ name: 'b' }] }, { text: '好了' }])
-        const agent: Agent = Agent.create({ model, tools: [one], stream: false, noToolRounds: 1 })
-        await agent.send('hi', { onEvent: event => { if (event.type === 'step' && event.step === 1) agent.tools = [two] } }) // 关掉插件 one，打开插件 two
+        const agent: Agent = Agent.create({ model, tools: one, stream: false, noToolRounds: 1 })
+        await agent.send('hi', { onEvent: event => { if (event.type === 'step' && event.step === 1) agent.tools = two } }) // 关掉插件 one，打开插件 two
         expect(toolNames(calls[0])).toEqual(['a'])
         expect(toolNames(calls[1])).toEqual(['b'])
         expect(results(agent.history).map(part => part.output.value)).toEqual([1, 2])
     })
 
     test('运行中换模型、改 system、往 history 里加消息：下一轮请求就用新值', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const first = script([{ calls: [{ name: 'a' }] }])
         const second = script([{ text: '换过了' }])
-        const agent: Agent = Agent.create({ model: first.model, tools: [dir], stream: false, system: '旧提示' })
+        const agent: Agent = Agent.create({ model: first.model, tools: dir, stream: false, system: '旧提示' })
         const answer = await agent.send('hi', {
             onEvent: event => {
                 if (event.type !== 'step') return
@@ -75,9 +75,9 @@ describe('宿主改状态，下一轮生效', () => {
 
 describe('工具执行', () => {
     test('一轮多个调用全部并行，结果按调用顺序写回', async () => {
-        const dir = tools({ 'slow.ts': tool('slow', 'await Bun.sleep(400); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
+        const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(400); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
         const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'fast', id: 'f' }, { name: 'slow', id: 's2' }] }, { text: '完' }])
-        const agent = Agent.create({ model, tools: [dir], stream: false, noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 })
         const started = Date.now()
         await agent.send('hi')
         expect(Date.now() - started).toBeLessThan(1500)                   // 两个 400ms 的调用是并行的
@@ -85,34 +85,34 @@ describe('工具执行', () => {
     })
 
     test('onPermission 不返回 true 就写拒绝结果，工具不执行', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: [dir], stream: false, noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 })
         await agent.send('hi', { onPermission: call => call.toolName !== 'a' })
         expect(results(agent.history)[0].output.type).toBe('execution-denied')
     })
 
     test('模型调用不存在的工具：写 error 结果交给模型', async () => {
         const { model } = script([{ calls: [{ name: 'ghost' }] }, { text: '好' }])
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
-        const agent = Agent.create({ model, tools: [dir], stream: false, noToolRounds: 1 })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
+        const agent = Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 })
         await agent.send('hi')
         expect(results(agent.history)[0].output.type).toBe('error-text')
     })
 
     test('流式：工具调用边写边冒出来，各事件按真实顺序各发一次，返回值与事件一致', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a', id: 'c1', input: { x: 1 } }] }, { text: '好的' }])
         const types: string[] = []
         const events: any[] = []
         let text = ''
-        const answer = await Agent.create({ model, tools: [dir], noToolRounds: 1 }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text') text += event.text } })
+        const answer = await Agent.create({ model, tools: dir, noToolRounds: 1 }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text') text += event.text } })
         const first = types.slice(0, types.indexOf('step') + 1)
         // 调用在请求进行中就冒出来（request-end 之前）；放行后 tool-run 是另一件事：马上执行
         expect(first).toEqual(['message', 'request-start', 'tool-input-start', 'tool-input', 'tool-input', 'tool-call', 'request-end', 'message', 'tool-run', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-input').map(event => event.delta).join('')).toBe('{"x":1}')
         expect(events.find(event => event.type === 'tool-call').call).toEqual({ toolCallId: 'c1', toolName: 'a', input: { x: 1 } })
-        expect(events.find(event => event.type === 'tool-run')).toMatchObject({ toolCallId: 'c1', toolName: 'a', path: expect.stringContaining('a.ts') })
+        expect(events.find(event => event.type === 'tool-run')).toEqual({ type: 'tool-run', toolCallId: 'c1', toolName: 'a' })
         expect(types.filter(type => type === 'request-start')).toHaveLength(2)
         expect(types.filter(type => type === 'request-end')).toHaveLength(2)
         expect(types.at(-1)).toBe('step')
@@ -120,11 +120,11 @@ describe('工具执行', () => {
     })
 
     test('非流式：调用在 request-end 之前补发一次 tool-call；拒绝的调用没有 tool-run；无效调用照样冒出来', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a', id: 'ok' }, { name: 'a', id: 'no' }, { name: 'ghost', id: 'bad' }] }, { text: '好' }])
         const types: string[] = []
         const events: any[] = []
-        await Agent.create({ model, tools: [dir], stream: false, noToolRounds: 1 }).send('hi', { onPermission: call => call.toolCallId === 'ok', onEvent: event => { events.push(event); types.push(event.type) } })
+        await Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 }).send('hi', { onPermission: call => call.toolCallId === 'ok', onEvent: event => { events.push(event); types.push(event.type) } })
         expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'request-start', 'tool-call', 'tool-call', 'tool-call', 'request-end', 'message', 'tool-run', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-run').map(event => event.toolCallId)).toEqual(['ok'])
         expect(events.find(event => event.type === 'tool-call' && event.call.toolCallId === 'bad').call.invalid).toBeString()
@@ -246,10 +246,10 @@ describe('压缩与估算', () => {
 
 describe('文字工具', () => {
     test('textTools 打开时：不发原生 tools，说明书进 system，从回复文字里解析调用；不影响同模型的其它实例', async () => {
-        const dir = tools({ 'add.ts': tool('add', 'return args.x + 1') })
+        const dir = await tools({ 'add.ts': tool('add', 'return args.x + 1') })
         const reply = '我来算\n<tool_call>\n{"name": "add", "arguments": {"x": 41}}\n</tool_call>'
         const texty = script([{ text: reply }, { text: '答案 42' }], 'plain-chat')
-        const agent = Agent.create({ model: texty.model, tools: [dir], stream: false, textTools: true, noToolRounds: 1 })
+        const agent = Agent.create({ model: texty.model, tools: dir, stream: false, textTools: true, noToolRounds: 1 })
         await agent.send('41+1')
         expect(texty.calls[0].tools ?? []).toEqual([])
         expect(JSON.stringify(texty.calls[0].prompt)).toContain('<tool_call>')
@@ -257,7 +257,7 @@ describe('文字工具', () => {
         expect(JSON.stringify(texty.calls[1].prompt)).toContain('tool_result') // 历史里的工具记录改写成文字发给模型
         // 同名模型的另一台实例没开开关：照常发原生 tools，文字原样当回答
         const native = script([{ text: reply }], 'plain-chat')
-        const plain = Agent.create({ model: native.model, tools: [dir], stream: false, noToolRounds: 1 })
+        const plain = Agent.create({ model: native.model, tools: dir, stream: false, noToolRounds: 1 })
         await plain.send('41+1')
         expect(toolNames(native.calls[0])).toEqual(['add'])
         expect(results(plain.history)).toEqual([])
@@ -301,9 +301,9 @@ describe('Agent.LLM.ask', () => {
 
 describe('回调与诊断', () => {
     test('onEvent 抛错或返回被拒绝的 Promise 都不打断循环；message / tool-run / step 会被等待；返回 steps', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: [dir], noToolRounds: 1 })          // 流式：片段事件是高频回调
+        const agent = Agent.create({ model, tools: dir, noToolRounds: 1 })          // 流式：片段事件是高频回调
         const order: string[] = []
         const answer = await agent.send('hi', {
             onEvent: async event => {
@@ -320,9 +320,9 @@ describe('回调与诊断', () => {
     })
 
     test('无效调用（工具不存在）不问权限、不执行，写"调用无效"结果；onPermission 返回非布尔值按拒绝、只警告一次', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'ghost' }, { name: 'a' }, { name: 'a' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: [dir], stream: false, noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, stream: false, noToolRounds: 1 })
         const asked: string[] = []
         const warnings: string[] = []
         await agent.send('hi', { onPermission: call => { asked.push(call.toolName); return 'yes' as any }, onEvent: event => { if (event.type === 'warning') warnings.push(event.message) } })
@@ -334,9 +334,9 @@ describe('回调与诊断', () => {
     })
 
     test('权限等待中 stop()：立即不等，写"已取消"，send 以 aborted 拒绝', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }])
-        const agent: Agent = Agent.create({ model, tools: [dir], stream: false })
+        const agent: Agent = Agent.create({ model, tools: dir, stream: false })
         const running = agent.send('hi', { onPermission: () => { setTimeout(() => void agent.stop(), 50); return new Promise<boolean>(() => {}) } })
         expect((await running.catch(e => e)).kind).toBe('aborted')
         expect(results(agent.history)[0].output.value).toBe('工具执行已取消')
@@ -374,9 +374,9 @@ describe('回调与诊断', () => {
     })
 
     test('provider.toolChoice 只在真的带工具时发送：压缩请求和没有工具的请求都不带', async () => {
-        const dir = tools({ 'a.ts': tool('a', "return { output: 1, stop: true }") })
+        const dir = await tools({ 'a.ts': tool('a', "return { output: 1, stop: true }") })
         const { model, calls } = script([{ text: '总结' }, { calls: [{ name: 'a' }] }])
-        const agent = Agent.create({ model, tools: [dir], stream: false, provider: { toolChoice: 'required' }, history: [{ id: 'u', role: 'user', content: '你好' }] })
+        const agent = Agent.create({ model, tools: dir, stream: false, provider: { toolChoice: 'required' }, history: [{ id: 'u', role: 'user', content: '你好' }] })
         expect(await agent.compact()).toBe('总结')                                    // 'required' 漏到压缩请求上会因"没调工具"报错
         expect((await agent.send('hi')).reason).toBe('tool-stop')
         expect(calls[0].toolChoice?.type).not.toBe('required')
@@ -384,9 +384,9 @@ describe('回调与诊断', () => {
     })
 
     test('文字工具流式：调用块之外的正文边收边推，调用块本身不推；不是调用的标签照常推', async () => {
-        const dir = tools({ 'add.ts': tool('add', 'return args.x + 1') })
+        const dir = await tools({ 'add.ts': tool('add', 'return args.x + 1') })
         const { model } = script([{ text: '我来算<tool_call>{"name": "add", "arguments": {"x": 41}}</tool_call>' }, { text: '答案 <b>42</b>' }], 'plain-chat')
-        const agent = Agent.create({ model, tools: [dir], textTools: true, noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, textTools: true, noToolRounds: 1 })
         let text = ''
         await agent.send('41+1', { onEvent: event => { if (event.type === 'text') text += event.text } })
         expect(text).toBe('我来算答案 <b>42</b>')
@@ -442,9 +442,9 @@ describe('问模型出错写进 history', () => {
 
 describe('请求记录挂在消息上', () => {
     test('流式：每次请求一条 assistant（纯调工具也是），带 model / start / first / duration / usage；发给模型时不带', async () => {
-        const dir = tools({ 'a.ts': tool('a', 'return 1') })
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model, calls } = script([{ calls: [{ name: 'a' }] }, { text: '好了' }])
-        const agent = Agent.create({ model, tools: [dir], noToolRounds: 1 })
+        const agent = Agent.create({ model, tools: dir, noToolRounds: 1 })
         const before = Date.now()
         await agent.send('hi')
         const replies = agent.history.filter(message => message.role === 'assistant')

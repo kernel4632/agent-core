@@ -66,7 +66,7 @@ export async function ask(request: AskRequest, onEvent?: (event: Event) => unkno
         return content.length ? [{ ...message, content } as ModelMessage] : []
     })
     const messages = spec ? render(outgoing) : outgoing
-    // 原生工具只给 schema 不给 execute：AI SDK 只会返回调用，执行由 loop 负责（子进程 / MCP）。
+    // 原生工具只给 schema 不给 execute：AI SDK 只会返回调用，执行由 loop 负责（调工具对象的 run）。
     const tools = !spec && request.tools && Object.keys(request.tools).length
         ? Object.fromEntries(Object.entries(request.tools).map(([name, one]) => [name, tool({ description: one.description, inputSchema: jsonSchema(one.parameters as any) })]))
         : undefined

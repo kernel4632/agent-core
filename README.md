@@ -3,8 +3,8 @@
 [![CI](https://github.com/kernel4632/agent-core/actions/workflows/ci.yml/badge.svg)](https://github.com/kernel4632/agent-core/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/kernel4632/agent-core)](https://github.com/kernel4632/agent-core/releases/latest)
 
-一个轻量的 AI Agent 核心包（TypeScript，运行在 Bun 上）。给它一个模型和一组工具文件路径（也可以接 MCP 服务），
-它就自动循环"问模型 → 执行工具 → 再问模型"，直到任务完成。
+一个轻量的 AI Agent 核心包（TypeScript，运行在 Bun 上）。给它一个模型和一组工具对象，
+它就自动循环"问模型 → 执行工具 → 再问模型"，直到任务完成。工具可以直接在内存里写，也可以用 `Tools.load` 从文件读（在子进程里跑）。
 
 ---
 
@@ -14,7 +14,8 @@
 - [核心设计](#核心设计)
 - [安装](#安装)
 - [5 分钟快速上手](#5-分钟快速上手)
-- [工具文件](#工具文件)
+- [工具](#工具)
+- [工具文件：Tools.load](#工具文件toolsload)
 - [接 MCP](#接-mcp)
 - [API 参考](#api-参考)
 - [上下文与压缩](#上下文与压缩)
@@ -33,26 +34,28 @@ flowchart TD
     create --> send["agent.send()"]
     send --> loop["loop：自动循环"]
     loop --> llm["model：问模型"]
-    loop --> tool["tools：子进程执行工具"]
+    loop --> tool["tools：执行工具对象的 run"]
     tool --> loop
 ```
 
-模型每次回复要么"调用某个工具"，要么"我做完了"。这个包负责把循环跑起来；你只需要写工具文件，把路径交给它。
+模型每次回复要么"调用某个工具"，要么"我做完了"。这个包负责把循环跑起来；你只需要写工具，把工具对象交给它。
 
 ---
 
 ## 核心设计
 
-**① Agent 是唯一的状态持有者。** 宿主能改的东西都是实例上的公开字段：`config`、`history`、`tools`、`MCP.list`、
+**① Agent 是唯一的状态持有者。** 宿主能改的东西都是实例上的公开字段：`config`、`history`、`tools`、
 `contextRatio`、`ratios`（以及 `id`）。直接改，下一轮请求就生效，不需要调任何"通知"方法。
-内部状态（子进程、工具缓存、MCP 连接、取消器）是私有字段，模块里没有任何全局可变状态，多个实例完全隔离。
+内部状态（取消器、当前运行、警告去重）是私有字段，模块里没有任何全局可变状态，多个实例完全隔离。
 
-**② 工具只认文件路径。** `tools` 是路径数组，目录是"其中全部工具文件"的简写。每一轮请求前现读：
-文件改了（修改时间变了）自动重读，路径删了下一轮就没有这个工具。插件、技能、开关这些概念属于宿主——
-宿主按插件增删路径即可，核心不知道"插件"是什么。
+**② 核心只认工具对象。** `tools` 是工具对象数组：`{ name, description, parameters, run(args, { signal, toolCallId, onOutput }), timeout?, toModelOutput? }`。
+工具从哪来核心一概不管：内存里直接写、`Tools.load` 读文件、宿主自己把 MCP 服务器的工具包成对象，都是一样的对象。
+每一轮请求前现读每个对象的 `name` / `description` / `parameters`，所以对象变了、数组增删了，下一轮就生效。
+插件、技能、开关、MCP 连接这些概念属于宿主，核心不知道它们是什么。
 
-**③ 每个工具调用独占一个子进程。** 用 `process.execPath`（当前 Bun）启动，经 IPC 通信。工具死循环、崩溃都不会拖垮 Agent；
-`agent.stop()` 直接杀掉本实例的全部子进程，不给工具任何反应时间。
+**③ `stop()` 立即生效，不等工具。** 核心给每次 `run` 一个 `AbortSignal`，并让 `run` 和 abort 赛跑：`stop()` 一到就把调用记成"工具执行已取消"、循环立刻收尾，
+工具晚到的结果直接丢掉。愿意配合的工具自己听 `signal`；`Tools.load` 读出来的文件工具跑在子进程里，abort 时直接被 SIGKILL，
+工具死循环、崩溃都不会拖垮 Agent。
 
 **④ history 只增不删，只有 loop 写它。** 模型消息、工具结果按发生顺序追加；压缩也只追加一条 `role: 'compact'` 的总结。
 每个出口都补一条模型能读的结果（工具失败、调用无效、被取消都会写一条结果），绝不留下"有调用、没结果"的残缺记录。
@@ -94,10 +97,10 @@ bun add https://github.com/kernel4632/agent-core/releases/latest/download/agent-
 
 ## 5 分钟快速上手
 
-第一步，写一个工具文件 `tools/say-hello.ts`。它是零依赖的纯对象，不需要 import 任何东西：
+第一步，写一个工具。它就是一个普通对象：
 
 ```ts
-export default {
+const sayHello = {
     name: 'say_hello',
     description: '向指定的人打个招呼',
     parameters: { type: 'object', properties: { who: { type: 'string' } }, required: ['who'] },
@@ -110,14 +113,14 @@ export default {
 第二步，创建 Agent 并发送指令：
 
 ```ts
-import { Agent } from '@kernel4632/agent-core'
+import { Agent, Tools } from '@kernel4632/agent-core'
 
 const agent = Agent.create({
     baseURL: 'https://api.openai.com/v1',
     apiKey: process.env.OPENAI_API_KEY,
     model: 'gpt-4o',
     system: '你是一个助手。',
-    tools: ['/abs/path/to/tools'],          // 文件或目录的路径
+    tools: [sayHello, ...await Tools.load(['/abs/path/to/tools'])],   // 内存工具和文件工具可以混用
 })
 
 const { reason, text, usage } = await agent.send('请向世界打个招呼', {
@@ -129,63 +132,88 @@ const { reason, text, usage } = await agent.send('请向世界打个招呼', {
 
 ---
 
-## 工具文件
+## 工具
 
 ```ts
-export default {
-    name: string,                    // 工具名（同一个 Agent 内重名的，后读到的被跳过并警告）
+{
+    name: string,                    // 工具名（同一轮里重名的，后出现的被跳过并警告）
     description: string,
     parameters: JSONSchema,          // 只收 JSON Schema，顶层必须是 type: 'object'
-    run(args) { ... },               // 只有 args；可以是 async，也可以是 async generator
+    run(args, { signal, toolCallId, onOutput }) { ... },  // 可以是 async
     toModelOutput?({ output, input, toolCallId }) { ... },  // 可选：把结果改写成给模型看的输出块（与 AI SDK 同签名）
     timeout?: number,                // 可选：单次执行超时（毫秒）
 }
 ```
 
-- **一个文件一个工具。** 目录展开时收 `.ts` / `.js` / `.mjs`（不含 `.d.ts`），按文件名排序。
-- **返回值：** 字符串或可 JSON 化的值都行；`{ stop: true, ... }` 让循环结束（reason 为 `tool-stop`）。
-  generator 的每次 yield 实时作为 `tool-output` 事件转给宿主，全部片段一起作为结果。默认不截断；设了 `maxToolOutput` 时，
+- **每轮现读、每轮校验。** `name` / `description` / `parameters` 可以是 getter；不合格的对象（缺字段、getter 抛错）被跳过，发一条 `warning`（同一条只发一次）。
+- **返回值：** 字符串或可 JSON 化的值都行；`{ stop: true, ... }` 让循环结束（reason 为 `tool-stop`）。默认不截断；设了 `maxToolOutput` 时，
   超长的文字（含 `content` 里的文字块）保留开头 70%、结尾 30%，中间注明省略了多少字符并提示模型缩小范围重新获取。
   返回成形块（`{ type: 'text' | 'json' | 'content' | ... }`）但形状不对时，模型收到一条说明哪里不对的错误结果。
-- **出错就是结果：** `run` 抛错、超时、子进程崩溃，都会变成一条错误文字结果交给模型，循环继续。
-  超时和崩溃的错误里带上工具已经输出的部分（头尾各保留一段）；被系统 SIGKILL（常见于内存不足）和被 `stop()` 取消分开说明。
+- **进度：** `onOutput(stream, data)` 实时变成 `tool-output` 事件转给宿主。
+- **出错就是结果：** `run` 抛错、超时，都会变成一条错误文字结果交给模型（正文就是错误信息），循环继续。
+  失败时把工具已经通过 `onOutput` 产出的内容（头尾各保留一段）放在原因前面，模型能看到它跑到了哪一步。
+- **停止和超时：** 都会 abort `signal`，核心不等工具自己停下，立刻写结果（"工具执行已取消" / "工具执行超时"）。
+  没接 `signal` 的内存工具会在后台继续跑完（结果和之后的输出都丢掉）——如果它会改文件，`stop()` 之后文件可能还在变，所以长任务请接 `signal`。
+  同步死循环的内存工具会卡住整个进程，这类工具请用文件写、经 `Tools.load` 放进子进程。
 - **调用本身无效**（参数解析失败、工具不存在）：不问 `onPermission`、不执行，直接写一条"工具调用无效：原因"结果让模型自己改。
-- **坏文件不会拖垮循环：** 读不出来（语法错、导出不合法、加载超过 3 秒）的文件被跳过，发一条 `warning` 事件提醒一次；
-  按修改时间记住，文件没改之前不会每轮重试。
-- 工具的 stdout / stderr 通过 `tool-output` 事件实时转给宿主，不会污染和子进程之间的协议。
-- 工具子进程和 Agent 权限相同（文件、网络、环境变量）。危险操作请在宿主的 `onPermission` 里拦。
+- 工具和 Agent 权限相同（文件、网络、环境变量）。危险操作请在宿主的 `onPermission` 里拦。
+
+---
+
+## 工具文件：Tools.load
+
+`Tools.load(paths)` 把工具文件 / 目录读成工具对象。它只是包里另外导出的辅助函数，核心循环不认识文件路径。
+
+```ts
+const local = await Tools.load(['/plugins/a/', '/plugins/b/tool.ts'])
+agent.tools = [...local, weather]
+agent.tools = agent.tools.filter(tool => !('path' in tool && String(tool.path).startsWith('/plugins/a/')))   // 关掉插件 a
+```
+
+工具文件的默认导出就是上面的工具对象，零依赖，不需要 import 任何东西：
+
+```ts
+export default {
+    name: 'say_hello',
+    description: '向指定的人打个招呼',
+    parameters: { type: 'object', properties: { who: { type: 'string' } }, required: ['who'] },
+    run({ who }) { return `你好，${who}！` },     // 也可以是 async generator：每次 yield 实时作为 tool-output 转给宿主
+}
+```
+
+- **一个文件一个工具对象**，对象上多一个 `path`（绝对路径），宿主据此映射回插件。目录在调用的那一刻展开成 `.ts` / `.js` / `.mjs`（不含 `.d.ts`，不递归），按文件名排序；
+  目录里后来新增的文件要再调一次 `Tools.load`。
+- **每次执行一个子进程。** 用 `process.execPath`（当前 Bun）启动，经 IPC 通信；`stop()` 或超时时直接 SIGKILL，不给工具任何反应时间。
+  工具的 stdout / stderr（`console.log`、它起的孙进程的输出）通过 `tool-output` 事件实时转给宿主，不会污染协议。
+  崩溃的错误里带上已输出的部分；被系统 SIGKILL（常见于内存不足）和被 `stop()` 取消分开说明。
+- **热更新。** 对象的 `name` / `description` / `parameters` / `timeout` 是 getter：每次读都看一眼文件修改时间，变了就同步重读一次元数据
+  （起一个子进程，通常几十毫秒）。核心每轮请求前都会读它们，所以改了文件下一轮就生效；`run` 每次都起新子进程，代码改动同样立即生效。
+- **坏文件不会拖垮循环：** 读不出来（语法错、导出不合法、加载超过 3 秒、路径不存在）的文件不会让 `Tools.load` 失败，
+  对应对象的 getter 抛出原因，核心每轮跳过它并发一条 `warning`（只发一次）；按修改时间记住，文件没改之前不会重读，修好了下一轮自动恢复。
 
 ---
 
 ## 接 MCP
 
-```ts
-agent.MCP.list = [                       // 也可以 Agent.create({ MCP: [...] })，或者原地 push / splice
-    { name: 'github', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer ...' } },
-    { name: 'legacy', url: 'https://old.example.com/sse', transport: 'sse' },
-]
-```
-
-核心负责连接（默认 Streamable HTTP，老服务器用 `sse`），工具名统一加 `${name}_` 前缀。
-**连接完全异步，从不阻塞**：请求、`send`、`stop()` 都不会等任何 MCP 连接。连接尽早开始（`Agent.create` 时、`MCP.open` 时、
-每轮开头发现 `list` 里有新元素时），在后台连上的那一刻起，下一次构建请求就带上它的工具——一次 `send` 中途连上的，下一轮请求就能用。
-还没连上的这一轮就是没有它的工具。连接按配置缓存，配置变了自动重建，从数组里删掉的连接会被关闭。
-连不上（含握手超过 15 秒）就是没有它的工具，对话照常进行：**不发任何警告**（不占用 `send` 的 `warning` 事件），**也不自动重连**。
-要用它的是用户：`await agent.MCP.open(name)` 会重新连接并等这一条的结果，成功与否和失败原因直接作为返回值给你看；
-想重试就再 `open` 一次。只有 `open` 的调用方在等，请求和 `send` 照样不等。
-
-**临时关闭某一条：** 元素上的 `enabled` 每轮现读——`false` 断开连接、下一轮起它的工具消失；改回 `true`（或删掉这个字段）下一轮开头重新开连。
-也可以用方法，效果相同：
+核心不带 MCP。宿主自己用 MCP 客户端（例如 `@ai-sdk/mcp` 或官方 MCP SDK）连上服务器，把它的每个工具包成工具对象放进 `agent.tools` 即可，
+`run` 里把 `signal` 传给客户端，`stop()` 时调用就能被中断：
 
 ```ts
-await agent.MCP.close('github')   // → { name: 'github', found: true, enabled: false, closed: true }，立即断开
-await agent.MCP.open('github')    // → { name: 'github', found: true, enabled: true, connected: true }
-                                  //   连不上 → { ..., connected: false, error: '原因' }；没有这个名字 → { found: false, enabled: false, connected: false }
+import { asSchema } from 'ai'
+import { createMCPClient } from '@ai-sdk/mcp'
+
+const client = await createMCPClient({ transport: { type: 'http', url } })
+const github = await Promise.all(Object.entries(await client.tools()).map(async ([name, tool]: [string, any]) => ({
+    name: `github_${name}`,
+    description: tool.description ?? name,
+    parameters: await asSchema(tool.inputSchema).jsonSchema,
+    run: (args: unknown, { signal, toolCallId }: ToolContext) => tool.execute(args, { abortSignal: signal, toolCallId, messages: [] }),
+    toModelOutput: tool.toModelOutput,
+})))
+agent.tools = [...agent.tools, ...github]
 ```
 
-`MCP.open` 把同名元素原地换成 `enabled: true` 的新对象并立刻开连：已连上的立刻返回，正在连的等它出结果，上次失败的重新连。
-`MCP.close` 把 `MCP.list` 里同名元素原地换成 `enabled: false` 的新对象并立即断开连接（`closed` 表示是否真的断开了一条已连上的连接，连接中 / 连接失败的记录只是被移出，
-`found: false` 表示没有这个名字、什么也没改）；正在执行的该服务器工具调用会以错误结果结束。
+连接、重连、开关、超时都由宿主决定；核心只看这一轮 `agent.tools` 里有什么。
 
 ---
 
@@ -193,7 +221,7 @@ await agent.MCP.open('github')    // → { name: 'github', found: true, enabled:
 
 ### `Agent.create(options)`
 
-配置平铺在顶层，另带 `id`、`history`、`tools`、`MCP`（MCP 连接数组，成为 `agent.MCP.list`）、`contextRatio`、`ratios`。同步返回实例；唯一的 I/O 是让 `MCP` 里启用的连接在后台开始（不等）。
+配置平铺在顶层，另带 `id`、`history`、`tools`（工具对象数组）、`contextRatio`、`ratios`。同步返回实例，没有任何 I/O。
 
 | 字段 | 默认 | 说明 |
 |------|------|------|
@@ -240,7 +268,7 @@ await agent.MCP.open('github')    // → { name: 'github', found: true, enabled:
 | 回调 | 时机 |
 |------|------|
 | `onEvent(event)` | 所有通知，按 `event.type` 区分，见下表；返回 Promise 时只有 `message`、`tool-run` 和 `step` 会被等待，其余不等（不给流式加节流阀） |
-| `onPermission(call)` | 工具执行前；严格返回 `true` 才放行，其余（含非布尔值，会警告一次）都拒绝，模型收到"被拒绝"结果。`call.path` 是来源文件；无效调用不会来问 |
+| `onPermission(call)` | 工具执行前；严格返回 `true` 才放行，其余（含非布尔值，会警告一次）都拒绝，模型收到"被拒绝"结果。要知道是哪个工具对象，按 `call.toolName` 在 `agent.tools` 里找；无效调用不会来问 |
 | `onInject({ tokens, budget, compactThreshold, ratio, ratioSource })` | 每次请求前；返回的文字临时挂在这次请求上，不进 history。`ratioSource`：`'usage'` 学到的 / `'host'` 宿主给的 / `'default'` 默认值 |
 
 事件都是纯数据，宿主可以原样经 SSE 转给前端；每件真实发生的事恰好一条事件：
@@ -254,14 +282,14 @@ await agent.MCP.open('github')    // → { name: 'github', found: true, enabled:
 | `tool-input-start` | `toolCallId, toolName` | 模型开始写一个工具调用（流式原生工具；供应商不分段推参数时没有） |
 | `tool-input` | `toolCallId, delta` | 调用参数的原始文字片段，边写边推（JSON 可能还没写完） |
 | `tool-call` | `call` | 调用写完：完整参数。流式原生工具在写完那一刻发；非流式 / 文字工具在 `request-end` 之前补发。`call.invalid` 有值 = 调用本身无效（不会执行，也照样发） |
-| `tool-run` | `toolCallId, toolName, path?` | **会被等待**：权限已放行，工具马上开始执行（宿主先做好准备）；被拒绝 / 无效的调用没有 |
-| `tool-output` | `toolCallId, stream, data` | 工具子进程的 stdout / stderr |
+| `tool-run` | `toolCallId, toolName` | **会被等待**：权限已放行，工具马上开始执行（宿主先做好准备）；被拒绝 / 无效的调用没有 |
+| `tool-output` | `toolCallId, stream, data` | 工具的实时输出：`run` 里调的 `onOutput`；文件工具的 stdout / stderr 自动转来 |
 | `message` | `message` | **会被等待**：刚写进 history 的完整消息（含真实 `id`）。`send` 的用户输入、模型回复、工具结果、错误记录、压缩总结都会来一条；与上一条相同的 error 不追加也不发。宿主可按这条落盘、在界面上展示真实消息 |
-| `tool-result` | `result`（含 `path`） | 工具结果（已写进 history，紧跟对应的 `message`） |
+| `tool-result` | `result` | 工具结果（已写进 history，紧跟对应的 `message`） |
 | `step` | `step, reply, results` | **会被等待**：这一轮已写进 history（适合落盘） |
 | `compact-start` | `reason` | 开始压缩：`'auto'`（估算到阈值）/ `'overflow'`（模型报超长）/ `'manual'` |
 | `compact-end` | `reason, summary, before, after, budget, compactThreshold, ratio, ratioSource, chars, media, usage` | 压缩完成，总结已写进 history；其余是压缩前的估算诊断 |
-| `warning` | `path?, message` | 坏工具文件、工具重名、history 里有发不出去的消息（system / 未知 role / 没有 content）等 |
+| `warning` | `message` | 不合格的工具对象（含坏工具文件）、工具重名、history 里有发不出去的消息（system / 未知 role / 没有 content）等 |
 
 **请求的生命周期：** 每个 `request-start` 后面必有一个 `request-end` 或 `request-error` 收尾（用户 `stop()` 除外：那是操作不是故障，`send` 以 `aborted` 拒绝），
 前端据此只在真的有请求时显示请求条。重试是"失败的 `request-error`（带 `retry`）→ 等待 → 新的 `request-start`（`attempt + 1`）"；
@@ -282,17 +310,13 @@ await agent.MCP.open('github')    // → { name: 'github', found: true, enabled:
 
 ### `agent.stop()`
 
-立即停止：中断模型请求，杀掉本实例的工具子进程，给没结果的调用补上"已取消"。返回
-`Promise<{ stopped: true, wasRunning: boolean, killed: number }>`，**只在子进程全部确认退出、循环已经退出之后才兑现**——
-拿到返回值就说明已经停干净了。`wasRunning` 表示调用时是否有运行，`killed` 是被杀掉的子进程数。正在跑的 `send` 会以 `kind: 'aborted'` 拒绝。
+立即停止：中断模型请求，不再等权限回调，abort 正在执行的工具（文件工具的子进程直接 SIGKILL），给没结果的调用补上"已取消"。
+不等工具自己停下：没接 `signal` 的内存工具在后台跑完，结果丢掉。返回 `Promise<{ stopped: true, wasRunning: boolean }>`，
+**只在循环已经退出、history 已经补完之后才兑现**。`wasRunning` 表示调用时是否有运行。正在跑的 `send` 会以 `kind: 'aborted'` 拒绝。
 
 ### `agent.compact(callbacks?)`
 
 强制压缩一次，返回总结文字（事件同样通过 `onEvent` 推送）。
-
-### `agent.MCP.close(name)` / `agent.MCP.open(name)`
-
-临时关闭 / 重新打开一条 MCP 连接，见[接 MCP](#接-mcp)。
 
 ### `Agent.LLM.ask(request, onEvent?)`
 
@@ -306,7 +330,7 @@ await agent.MCP.open('github')    // → { name: 'github', found: true, enabled:
 | 字段 | 说明 |
 |------|------|
 | `history` | 消息数组（AI SDK 标准消息 + `id`，`assistant` / `compact` 另带请求记录 `request`，外加 `compact` 总结和 `error` 记录——模型请求出错时 loop 写的，或宿主自己写的）。宿主可直接读写；`error` 永远不发给模型，`request` 发送时去掉 |
-| `tools` / `MCP.list` | 工具路径 / MCP 连接配置，增删或整份替换下一轮生效 |
+| `tools` | 工具对象数组，增删或整份替换下一轮生效 |
 | `config` | 活配置，下一轮生效 |
 | `contextRatio` | 冷启动的"每字符 token"估算比例；学到真实值之前用它 |
 | `ratios` | 按模型名学到的比例 `{ 模型名: 比例 }`，宿主可持久化后下次传回 |
@@ -348,7 +372,7 @@ history 里发不出去的消息（`system`、未知 role、没有 content）跳
 ## 项目架构
 
 ```
-index.ts                包入口：导出 Agent 和类型
+index.ts                包入口：导出 Agent、Tools（Tools.load）和类型
 src/
   agent.ts              唯一的状态持有者：create / send / stop / compact、Agent.LLM
   loop/run.ts           一次 send 的完整循环（loop 是 history 唯一的写入者）
@@ -358,12 +382,11 @@ src/
   model/ask.ts          问一次模型（流式 / 非流式 / 文字工具），重试
   model/configure.ts    按协议建 provider、提示词缓存
   model/text-tools/     文字协议工具：describe 描述、parse 解析
-  tools/load.ts         展开路径、子进程读元数据、mtime 缓存
-  tools/run.ts          并行执行一轮的工具调用
-  tools/spawn.ts        启动工具子进程（process.execPath + IPC）
+  tools/run.ts          并行执行一轮的工具调用：传 signal、和 abort / 超时赛跑、整形截断
+  tools/shape.ts        工具对象校验（verify）、结果整形与截断（shape）
+  tools/load.ts         Tools.load：文件 / 目录 → 工具对象（getter 热更新），核心循环不导入它
+  tools/spawn.ts        工具文件的子进程：执行（IPC，abort 即 SIGKILL）、读元数据（可同步）
   tools/child.ts        子进程入口
-  tools/shape.ts        结果整形与截断
-  tools/mcp.ts          MCP 连接
   history.ts            追加、按回合切分、未答复的调用
   utils/                errors（错误分类）、retry（重试）、tokens（估算与校准）
   types.ts              全部共享类型
@@ -390,7 +413,7 @@ bun run build     # 打包 dist/agent-core.js + dist/types，并在临时目录�
 ## 这个包不做什么
 
 - **不保存对话。** `history` 就是内存里的数组，存库、按用户隔离由宿主做（`step` 事件是落盘的好时机）。
-- **不管插件和技能。** 插件 → 路径的映射、开关、渲染都在宿主；核心只看路径，结果里带 `path` 方便宿主分发。
+- **不管插件、技能和 MCP。** 插件 → 工具的映射、开关、渲染、MCP 连接都在宿主；核心只看这一轮的工具对象（`Tools.load` 的对象带 `path` 方便宿主分发）。
 - **不算钱。** `usage` 是原始 token 数。
 - **不做用户、权限和沙箱。** 只有 `onPermission` 一个挂钩点。
 - **不管并发排队和限流。** 一个实例就是一段对话；要多段对话就建多个实例。

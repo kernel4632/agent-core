@@ -1,5 +1,5 @@
 /*
-测试共用的夹具：假模型、临时工具目录。这个文件不叫 *.test.ts，bun test 不会把它当测试。
+测试共用的夹具：假模型、临时工具目录（及用 Tools.load 读成的工具对象）。这个文件不叫 *.test.ts，bun test 不会把它当测试。
 
 假模型用 AI SDK 自带的 MockLanguageModelV4：按顺序回放一组脚本化的回复，并记下每次收到的请求，
 测试由此断言"这一轮发出去的是什么"（工具表、system、messages），全程没有网络请求。
@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MockLanguageModelV4 } from 'ai/test'
 import { simulateReadableStream } from 'ai'
+import { Tools } from '../index.ts'
 
 // 一次脚本化回复：思考、文字，或若干工具调用（可以同时有）。inputTokens 是假的输入 token 数，用来测校准；noUsage 模拟供应商不报用量。
 export type Step = { reasoning?: string; text?: string; calls?: { name: string; input?: unknown; id?: string }[]; inputTokens?: number; noUsage?: boolean }
@@ -59,11 +60,14 @@ export function script(steps: (Step | ((index: number) => Step | Promise<Step>))
 }
 
 // 建一个临时目录，按 { 文件名: 源码 } 写进去，返回目录路径。
-export function tools(files: Record<string, string>): string {
+export function folder(files: Record<string, string>): string {
     const dir = mkdtempSync(join(tmpdir(), 'agent-core-'))
     for (const [name, source] of Object.entries(files)) writeFileSync(join(dir, name), source)
     return dir
 }
+
+// 同上，再用 Tools.load 读成工具对象（工具文件在子进程里跑）。
+export const tools = (files: Record<string, string>) => Tools.load([folder(files)])
 
 // 一个最小工具文件的源码。body 是 run 的函数体，拿得到 args。
 export const tool = (name: string, body: string, extra = '') => `export default { name: '${name}', description: '${name} tool', parameters: { type: 'object', properties: { x: { type: 'number' } } }, ${extra} async run(args) { ${body} } }\n`

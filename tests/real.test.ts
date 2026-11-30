@@ -55,7 +55,7 @@ const shapes = new Map<string, string[]>()                                 // �
 const parts = (history: any[], type: string) => history.flatMap(one => Array.isArray(one.content) ? one.content.filter((part: any) => part.type === type) : [])
 
 // 工具：add 做加法，weather 返回一句固定天气（工具文件和线上一样跑在子进程里）。
-const dir = tools({
+const dir = await tools({
     'add.ts': `export default { name: 'add', description: '两个数相加，返回和', parameters: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'number' } }, required: ['a', 'b'] }, async run({ a, b }) { return a + b } }\n`,
     'weather.ts': `export default { name: 'weather', description: '查询一个城市今天的天气', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] }, async run({ city }) { return city + '：晴，20 度' } }\n`,
 })
@@ -110,7 +110,7 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
     }, WAIT)
 
     test('tools-parallel：一次回复里并行调两个工具', async () => {
-        const agent = Agent.create({ ...config(m, 'tools-parallel'), tools: [dir] })
+        const agent = Agent.create({ ...config(m, 'tools-parallel'), tools: dir })
         const answer = await agent.send('同时查询北京和上海今天的天气：在同一次回复里并行调用 weather 两次，拿到结果后用一句话汇报。')
         const first = agent.history.find(one => one.role === 'assistant') as any
         expect([parts([first], 'tool-call').length, parts(agent.history, 'tool-result').length]).toEqual([2, 2])
@@ -118,7 +118,7 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
     }, WAIT)
 
     test('tools-multi：多步原生工具调用，后一步用前一步的结果', async () => {
-        const agent = Agent.create({ ...config(m, 'tools-multi'), tools: [dir] })
+        const agent = Agent.create({ ...config(m, 'tools-multi'), tools: dir })
         // 第 6 轮强停：正常 3 轮就收尾，防止模型反复调工具烧额度。
         const answer = await agent.send('先用 add 计算 1+2，拿到结果后再用 add 把这个结果加 3。必须一步一步调用工具，不要心算，最后只回复最终数字。', { onEvent: event => { if (event.type === 'step' && event.step >= 6) agent.stop() } })
         expect(parts(agent.history, 'tool-result').length).toBeGreaterThanOrEqual(2)
@@ -133,7 +133,7 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
 
     test('text-tools：文字工具模式，history 里仍是标准 tool-call 块', async () => {
         const { onEvent, joined } = collect()
-        const agent = Agent.create({ ...config(m, 'text-tools', { textTools: true, noToolRounds: 2, maxTokens: m.toolTokens ?? 400 }), tools: [dir] })
+        const agent = Agent.create({ ...config(m, 'text-tools', { textTools: true, noToolRounds: 2, maxTokens: m.toolTokens ?? 400 }), tools: dir })
         // claude 常要提醒一次才开始调用，故 noToolRounds 2；听话的模型会"回答→被提醒→再调一次"永不收尾（见报告），第 10 轮强停省额度。
         const answer = await agent.send('先用 add 计算 1+2，拿到结果后再用 add 把这个结果加 3。必须一步一步调用工具，不要心算，最后只回复最终数字。', { onEvent: event => { onEvent(event); if (event.type === 'step' && event.step >= 10) agent.stop() } })
         const values = parts(agent.history, 'tool-result').map((part: any) => part.output.value)

@@ -9,8 +9,8 @@
 3. tsc 按 tsconfig.build.json 生成 .d.ts，并把声明里的相对导入 `./x.ts` 改写成 `./x.js`，
    让没开 allowImportingTsExtensions 的使用方也能解析（TS 会把 .js 映射到同名 .d.ts）。
 
-自检：在临时目录导入产物，用一个假的 OpenAI 兼容服务跑一次"模型调工具 → 子进程执行 → 再回答"，
-确认内联的子进程入口真的能跑。
+自检：在临时目录导入产物，用 Tools.load 读一个工具文件，用一个假的 OpenAI 兼容服务跑一次"模型调工具 → 子进程执行 → 再回答"，
+再改一下工具文件确认 getter 同步重读元数据也能用——两种启动方式（异步执行、同步读元数据）都确认内联的子进程入口真的能跑。
 */
 
 import { cp, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -49,7 +49,7 @@ const rewrite = async (dir: string): Promise<void> => {
 }
 await rewrite(types)
 
-// --- 自检：临时目录里没有 node_modules，产物必须能独立跑通"调工具 → 子进程 → 再回答" ---
+// --- 自检：临时目录里没有 node_modules，产物必须能独立跑通"读工具 → 调工具 → 子进程 → 再回答 → 热更新" ---
 const temp = await mkdtemp(join(tmpdir(), 'agent-core-build-'))
 let step = 0
 const server = Bun.serve({
@@ -67,12 +67,18 @@ try {
     await writeFile(filename, bundle)
     await writeFile(join(temp, 'echo.js'), "export default { name: 'echo', description: 'echo', parameters: { type: 'object', properties: { value: { type: 'string' } } }, run: ({ value }) => `done:${value}` }\n")
     const script = `
-        import { Agent } from ${JSON.stringify(pathToFileURL(filename).href)}
-        const agent = Agent.create({ baseURL: 'http://127.0.0.1:${server.port}/v1', model: 'test', stream: false, tools: [${JSON.stringify(join(temp, 'echo.js'))}], noToolRounds: 1 })
+        import { writeFileSync, utimesSync } from 'node:fs'
+        import { Agent, Tools } from ${JSON.stringify(pathToFileURL(filename).href)}
+        const file = ${JSON.stringify(join(temp, 'echo.js'))}
+        const tools = await Tools.load([file])
+        const agent = Agent.create({ baseURL: 'http://127.0.0.1:${server.port}/v1', model: 'test', stream: false, tools, noToolRounds: 1 })
         const answer = await agent.send('hi')
         const result = agent.history.find(message => message.role === 'tool')?.content[0]?.output?.value
         if (result !== 'done:build') throw new Error('工具子进程失败：' + JSON.stringify(agent.history))
         if (answer.text !== 'ok') throw new Error('模型请求失败')
+        writeFileSync(file, "export default { name: 'echo2', description: 'x', parameters: { type: 'object' }, run: () => 1 }\\n")
+        utimesSync(file, new Date(Date.now() + 60000), new Date(Date.now() + 60000))
+        if (tools[0].name !== 'echo2') throw new Error('热更新（同步重读元数据）失败：' + tools[0].name)
     `
     const run = Bun.spawn([process.execPath, '-e', script], { cwd: temp, stdout: 'pipe', stderr: 'pipe' })
     const [code, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()])

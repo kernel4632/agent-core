@@ -1,10 +1,11 @@
 /*
-shape：把工具的任意返回值整理成"能写进 history、能发给模型"的 AI SDK 工具输出块。整个项目只有这一份输出成形逻辑
-（旧实现在 tool-process.js 和 utils/shape.js 各有一份，合并到这里）。
+shape：把工具的任意返回值整理成"能写进 history、能发给模型"的 AI SDK 工具输出块。整个项目只有这一份输出成形逻辑。
+verify：工具对象的契约校验。两者都是"工具对象长什么样"的规则，子进程（工具文件）和主进程（loop、tools/run）共用这一份。
 
 调用示例：
-    await shape(await tool.run(args), { limit: 20000, toModelOutput: tool.toModelOutput, input: args, toolCallId })  // 子进程里
-    await shape(await MCPTool.execute(args, options), { limit, toModelOutput: MCPTool.toModelOutput, ... })          // 主进程（MCP）里
+    const tool = verify(agent.tools[0])                                   // loop 每轮：通过就拿到这一刻的快照，不通过抛错说明原因
+    const tool = verify(module.default, `工具文件 ${path}`)               // 子进程：检查工具文件的默认导出
+    await shape(await tool.run(args, context), { limit: 20000, toModelOutput: tool.toModelOutput, input: args, toolCallId })
 
 规则：
 1. 返回值可以是 { output, stop } 包装（stop:true 是工具"要求结束循环"的约定），也可以直接是值；
@@ -19,7 +20,7 @@ shape：把工具的任意返回值整理成"能写进 history、能发给模型
 不导入 tools 以外的能力模块，只导入下层的 history（check / PARTS）；没有模块级可变状态。
 */
 
-import type { ToolDefinition } from '../types.ts'
+import type { Tool } from '../types.ts'
 import { PARTS, check } from '../history.ts'
 
 // AI SDK 认得的输出块类型：工具直接返回成形的块时，认出来才不会再给它套一层 json。
@@ -34,7 +35,7 @@ toModelOutput 自己抛错、输出形状不合法时，把原因当作结果返
 */
 export async function shape(
     value: unknown,
-    options: { limit?: number; toModelOutput?: ToolDefinition['toModelOutput']; input?: unknown; toolCallId?: string } = {},
+    options: { limit?: number; toModelOutput?: Tool['toModelOutput']; input?: unknown; toolCallId?: string } = {},
 ): Promise<Shaped> {
     const limit = options.limit ?? Infinity
     const wrapper = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : null
@@ -77,4 +78,25 @@ export async function shape(
         if (short !== text) output = { type: output.type === 'json' ? 'text' : 'error-text', value: short }
     } else if (output.type === 'content') output = { ...output, value: output.value.map((part: any) => part.type === 'text' ? { ...part, text: cut(part.text) } : part) }
     return { output, ...(stop ? { stop } : {}), ...(truncated ? { truncated } : {}) }
+}
+
+/*
+verify：校验工具对象 { name, description, parameters, run, timeout?, toModelOutput? }。
+name / description 必须是非空字符串，parameters 必须是 type 为 object 的 JSON Schema，run 必须是函数，timeout 若有必须是正数。
+通过就返回这一刻的快照：name / description / parameters 只在这里读一次（它们可能是 getter，每次读都可能重读文件、甚至抛错），
+run / toModelOutput 绑回原对象（工具里用 this 也照常）。不通过抛出说明哪一项不对的错误；getter 自己抛的错原样往外抛。
+*/
+export function verify(value: unknown, where?: string): Tool {
+    if (!value || typeof value !== 'object') throw new TypeError(`${where ?? '工具'}：不是一个工具对象`)
+    const tool = value as Partial<Tool>
+    const { name, description, parameters, run, timeout, toModelOutput } = tool
+    const problem = typeof name !== 'string' || !name.trim() ? 'name 必须是非空字符串'
+        : typeof description !== 'string' || !description.trim() ? 'description 必须是非空字符串'
+        : !parameters || typeof parameters !== 'object' || parameters.type !== 'object' ? "parameters 必须是 type 为 'object' 的 JSON Schema"
+        : typeof run !== 'function' ? 'run 必须是函数'
+        : timeout !== undefined && !(typeof timeout === 'number' && timeout > 0) ? 'timeout 必须是正数（毫秒）'
+        : toModelOutput !== undefined && typeof toModelOutput !== 'function' ? 'toModelOutput 必须是函数'
+        : null
+    if (problem) throw new TypeError(`${where ?? `工具 ${typeof name === 'string' && name ? name : '（没有名字）'}`}：${problem}`)
+    return { name: name!, description: description!, parameters: parameters!, run: run!.bind(tool), ...(timeout ? { timeout } : {}), ...(toModelOutput ? { toModelOutput: toModelOutput.bind(tool) } : {}) }
 }

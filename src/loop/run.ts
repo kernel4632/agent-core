@@ -6,7 +6,8 @@ loop：唯一的编排者，也是整个项目里唯一写 history 的地方。�
 压缩本身在同目录的 compact.ts（agent.compact() 直接用它）；这里只决定"何时压"。
 
 run 的一轮（循环直到 decide 说结束，不设最大轮数）：
-1. 现读工具：tools/load（agent.tools 的元数据）+ tools/mcp connect（agent.MCP.list，后台连接、从不等待，只用此刻已连上的），合成这一轮的工具描述表；
+1. 现读工具：agent.tools 里的每个工具对象过一遍 tools/shape.verify，拿到这一刻的快照（getter 也在这时读，文件改了就是新值），
+   不合格的（含坏工具文件）和重名的跳过并发 warning（同一条只警告一次），合成这一轮的工具描述表；
 2. context/build 现拼上下文；over 为 true 就调 compact('auto') 后重新 build——"何时压"只在这里判断一处；
 3. onInject 问宿主要不要临时附一句话；连同上一轮 decide 给的提醒，只挂在这一次请求上，不写进 history；
 4. model/ask 问模型（它的请求事件转给 onEvent）；拿到真实 usage 后用 utils/tokens.calibrate 校准 state.ratios；
@@ -16,26 +17,25 @@ run 的一轮（循环直到 decide 说结束，不设最大轮数）：
 5. 把回复（assistant 消息）追加进 history，并挂上 ask 给的请求记录 request（模型、开始时间、首字 / 完整耗时、用量）；
 6. 无效调用（参数解析失败 / 工具不存在）不问权限、不执行，直接写"调用无效"结果，
    让模型看到原因自己改；其余逐个问 onPermission（没有回调 = 无人值守，直接放行；严格 true 才放行，返回非布尔值发 warning 一次），
-   被拒绝的直接写拒绝结果；放行的先各发一条 tool-run（等宿主回调跑完），再交给 tools/run 全部并行执行；
+   被拒绝的直接写拒绝结果；放行的先各发一条 tool-run（等宿主回调跑完），再交给 tools/run 全部并行执行
+   （stop() 时 tools/run 不等工具停下，立刻给出"已取消"）；
 7. 结果按调用顺序追加进 history（tool 消息），并发 tool-result 事件，再等 step 事件跑完；
 8. loop/decide 判断：继续、带提醒继续、或结束。
 
 每个出口（正常结束、stop()、出错）都会用 history.unanswered 给悬空的调用补一条"已取消"结果，保证 history 不坏。
 stop() 时 state.internal.controller 被 abort：ask 抛 kind 'aborted'，run 补完结果后以 cancelled() 拒绝。
 
-导入：同目录 decide、compact；context/build；model/ask；tools/load、tools/run、tools/mcp；
+导入：同目录 decide、compact；context/build；model/ask；tools/shape（verify）、tools/run；
 history；utils/tokens、utils/errors。全部是向下或同目录，从不导入 agent。
 */
 
-import { asSchema } from 'ai'
 import type { JSONSchema7, ModelMessage } from 'ai'
-import type { Answer, AskRequest, Callbacks, Draft, Event, Reply, State, ToolResult, Usage } from '../types.ts'
+import type { Answer, AskRequest, Callbacks, Draft, Event, Reply, State, Tool, ToolResult, Usage } from '../types.ts'
 import { decide } from './decide.ts'
 import { compact } from './compact.ts'
 import { build } from '../context/build.ts'
 import { ask } from '../model/ask.ts'
-import { load } from '../tools/load.ts'
-import { connect } from '../tools/mcp.ts'
+import { verify } from '../tools/shape.ts'
 import { run as execute } from '../tools/run.ts'
 import { record, unanswered } from '../history.ts'
 import { calibrate } from '../utils/tokens.ts'
@@ -57,7 +57,7 @@ function add(total: Usage, usage: Usage): void {
 /*
 run：按文件头的八步跑完一次 send，返回最终结果。
 
-- 每一轮都从 state 现读 config / history / tools / MCP，宿主运行中改它们，下一轮立即生效；
+- 每一轮都从 state 现读 config / history / tools，宿主运行中改它们，下一轮立即生效；
 - 宿主回调一律经 utils/errors.tell 调用：回调抛错或返回被拒绝的 Promise 都不影响循环；只有 tool-run / step 事件会等它跑完；
 - 返回的 text 是最后一次模型回复的正文，steps 是这次 run 问了模型几轮，usage 是全部请求（含压缩请求）的合计，
   output 是结构化输出（config.output 有值时）；和回调里实时给出的内容一致；
@@ -76,13 +76,20 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
             if (signal.aborted) throw cancelled()
             const config = state.config                                 // 这一轮的配置快照：宿主运行中整份替换也只影响下一轮。
 
-            // --- 1. 现读工具：路径元数据（mtime 缓存）+ MCP；合成发给模型的描述表 ---
-            const metas = await load(state.tools, internal, callbacks.onEvent)
-            const MCPTools = connect(state.MCP, internal.MCPClients)    // 同步：只拿此刻已连上的，从不等连接；新元素在这里开连。
+            // --- 1. 现读工具：每个工具对象 verify 一次拿快照；坏的、重名的跳过并警告一次；合成发给模型的描述表 ---
+            const tools = new Map<string, Tool>()
+            for (const one of state.tools) {
+                try {
+                    const tool = verify(one)
+                    if (tools.has(tool.name)) throw new Error(`工具名 ${tool.name} 重复，已跳过后出现的那个`)
+                    tools.set(tool.name, tool)
+                } catch (error) {
+                    const message = (error as Error)?.message ?? String(error)
+                    if (!internal.warned.has(`tool:${message}`)) { internal.warned.add(`tool:${message}`); void emit({ type: 'warning', message }) }
+                }
+            }
             const schemas: Record<string, { description: string; parameters: JSONSchema7 }> = {}
-            for (const meta of metas) schemas[meta.name] = { description: meta.description, parameters: meta.parameters }
-            for (const [name, tool] of Object.entries(MCPTools)) schemas[name] = { description: typeof tool.description === 'string' ? tool.description : '', parameters: await asSchema(tool.inputSchema as any).jsonSchema as JSONSchema7 }
-            if (signal.aborted) throw cancelled()
+            for (const [name, tool] of tools) schemas[name] = { description: tool.description, parameters: tool.parameters }
 
             // --- 2. 现拼上下文；超长就压一次再拼（每轮最多压一次：压完仍超长通常是压不动了，循环压只会烧钱）---
             let built = build(state, schemas, callbacks.onEvent)
@@ -137,16 +144,14 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
 
             // --- 6. 权限：逐个问宿主（并行问），等待期间 stop() 一到就不再等（宿主钩子可能永远不返回）---
             // verdict：true 放行；false 拒绝；'invalid' 调用本身无效（不问权限、不执行）。
-            const locate = (name: string) => metas.find(meta => meta.name === name)?.path
             const verdicts = await Promise.all(reply.toolCalls.map(async (call): Promise<boolean | 'invalid'> => {
-                const info = { ...call, path: locate(call.toolName) }
                 if (call.invalid !== undefined) return 'invalid'               // 无效调用问用户也没意义：执行不了。
                 if (signal.aborted) return false                               // 已停止：不再问，下面按"已取消"写结果。
                 if (!callbacks.onPermission) return true                       // 没有回调 = 无人值守，直接放行。
                 let stop = () => {}
                 const abort = new Promise<'aborted'>(resolve => { stop = () => resolve('aborted'); signal.addEventListener('abort', stop, { once: true }) })
                 try {
-                    const verdict = await Promise.race([Promise.resolve(callbacks.onPermission(info)), abort])
+                    const verdict = await Promise.race([Promise.resolve(callbacks.onPermission(call)), abort])
                     if (verdict !== 'aborted' && typeof verdict !== 'boolean' && !internal.warned.has('permission')) {
                         internal.warned.add('permission')
                         void emit({ type: 'warning', message: `onPermission 应返回 true / false，实际返回了 ${typeof verdict}；按拒绝处理` })
@@ -155,15 +160,15 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 } finally { signal.removeEventListener('abort', stop) }       // 每次都摘掉监听：一次运行里问上千次权限也不会堆积。
             }))
             const allowed = reply.toolCalls.filter((_, index) => verdicts[index] === true)
-            await Promise.all(allowed.map(call => emit({ type: 'tool-run', toolCallId: call.toolCallId, toolName: call.toolName, path: locate(call.toolName) }))) // 宿主准备好再开跑
-            const ran = await execute(allowed, { metas, MCPTools }, internal.procs, { signal, limit: config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }) })
+            await Promise.all(allowed.map(call => emit({ type: 'tool-run', toolCallId: call.toolCallId, toolName: call.toolName }))) // 宿主准备好再开跑
+            const ran = await execute(allowed, tools, { signal, limit: config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }) })
 
             // --- 7. 结果按调用顺序写回（被拒绝的写拒绝结果，被打断的写"已取消"）---
             const results: ToolResult[] = reply.toolCalls.map((call, index) => verdicts[index] === true
                 ? ran[allowed.indexOf(call)]!
-                : verdicts[index] === 'invalid' ? { ...call, output: { type: 'error-text', value: `工具调用无效：${call.invalid}` }, error: call.invalid, path: locate(call.toolName) }
+                : verdicts[index] === 'invalid' ? { ...call, output: { type: 'error-text', value: `工具调用无效：${call.invalid}` }, error: call.invalid }
                 : signal.aborted ? { ...call, output: { type: 'error-text', value: '工具执行已取消' }, error: '工具执行已取消', cancelled: true }
-                : { ...call, output: { type: 'execution-denied', reason: '工具执行被用户拒绝' }, path: locate(call.toolName) })
+                : { ...call, output: { type: 'execution-denied', reason: '工具执行被用户拒绝' } })
             for (const result of results) {
                 await record(state.history, { role: 'tool', content: [{ type: 'tool-result', toolCallId: result.toolCallId, toolName: result.toolName, output: result.output as any }] }, callbacks.onEvent)
                 void emit({ type: 'tool-result', result })
