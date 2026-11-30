@@ -110,7 +110,7 @@ export type Draft = Message extends infer M ? (M extends Message ? Omit<M, 'id'>
 
 // ---------- 3. 工具 ----------
 
-// 工具对象：核心只认这一种工具。来源（内存里直接写、Tools.load 读文件、宿主自己接的 MCP）核心一概不管。
+// 工具对象：核心只认这一种工具。来源（内存里直接写、Agent.Tool.load 读文件、宿主自己接的 MCP）核心一概不管。
 // 每轮请求前现读 name / description / parameters（可以是 getter），所以对象的内容变了下一轮就生效。
 // 工具文件的默认导出也是这个形状：零依赖（不依赖 agent-core）的纯定义，一个文件一个工具。
 export interface Tool {

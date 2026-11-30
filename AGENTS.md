@@ -43,15 +43,15 @@
 - **导入只往下指：** `agent > loop > {context, model, tools} > history > utils > types`。同层能力模块（context / model / tools）互不导入，
   不允许循环导入。`bun run check` 里的 `scripts/check-imports.ts` 负责检查。
 - **核心只认工具对象** `{ name, description, parameters, run(args, { signal, toolCallId, onOutput }), timeout?, toModelOutput? }`。
-  工具从哪来（内存、文件、MCP）核心不管：读文件的 `Tools.load` 是包里另外导出的辅助函数，核心循环不导入它；MCP 由宿主自己包成工具对象，不进核心。
+  工具从哪来（内存、文件、MCP）核心不管：读文件的 `Agent.Tool.load` 挂在 `Agent` 上，和 `Agent.LLM.ask` 一样独立于任何实例，loop 不导入它；MCP 由宿主自己包成工具对象，不进核心。
   插件、技能、渲染、开关同样是宿主的概念。工具子进程一律用 `process.execPath` 启动，不写死 `bun`。
 - **`stop()` 立即生效、不等工具。** 每次 `run` 拿到一个 `AbortSignal`，核心让 `run` 和 abort / 超时赛跑，先到先算，晚到的结果丢掉；
   能强杀的（工具文件的子进程）听 signal 自己 SIGKILL，核心不持有任何子进程集合。
 - **默认值在读取处套用**，不在构造时写回 config。
 - **宿主改状态、下一轮生效。** 开关类能力（`media`、`reasoning`、`tools`）都做成宿主可改的状态，每轮现读（工具对象的 name / description / parameters 也每轮现读，可以是 getter）；
   需要"立即"语义的才加方法（`stop()`），方法也要返回能确认结果的值。
-- **命名：方法一律是"名字.动词"，只用一个动词**（`agent.send`、`Tools.load`、`Agent.LLM.ask`），不写 `loadTools` 这种动宾连写；
-  需要区分对象就挂到一个名字下面（`Tools.load`、`LLM.ask`）。模块内部的函数同样只用一个词（`spawn`、`read`、`verify`）。
+- **命名：方法一律是"名字.动词"，只用一个动词**（`agent.send`、`Agent.Tool.load`、`Agent.LLM.ask`），不写 `loadTools` 这种动宾连写；
+  需要区分对象就挂到一个名字下面（`Tool.load`、`LLM.ask`）。模块内部的函数同样只用一个词（`spawn`、`read`、`verify`）。
   **缩写全大写**：`LLM`、`MCP`、`IPC`。配置字段和回调（`onX`）是属性 / 事件，不受这条约束。
 - **一个 Agent 实例就是一段对话。** 核心里没有"会话 / session"概念，`id` 只给宿主区分实例用，核心不读它；多段对话就建多个实例。
 - **宿主回调一律经 `utils/errors.tell` 调用**：同步抛错和被拒绝的 Promise 都吞掉（Bun 遇到未处理的拒绝会退出进程）；

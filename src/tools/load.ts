@@ -1,14 +1,14 @@
 /*
-load：Tools.load 的实现——把工具文件 / 目录路径变成工具对象，宿主放进 agent.tools 就能用。核心循环不认识文件路径，也不导入本文件。
+load：Agent.Tool.load 的实现——把工具文件 / 目录路径变成工具对象，宿主放进 agent.tools 就能用。核心循环不认识文件路径；本文件只被 Agent.Tool 挂出去，loop 不导入它。
 
 调用示例：
-    const local = await Tools.load(['/plugins/a/', '/plugins/b/tool.ts'])
+    const local = await Agent.Tool.load(['/plugins/a/', '/plugins/b/tool.ts'])
     agent.tools = [...local, weather]                                       // 和内存工具、宿主自己接的 MCP 工具混在一起
     agent.tools = agent.tools.filter(tool => !('path' in tool && String(tool.path).startsWith('/plugins/a/'))) // 关掉插件 a
 
 规则：
 - 路径可以是文件或目录；目录在调用这一刻展开成其中的 .ts / .js / .mjs 文件（不递归），按文件名排序；
-  目录里后来新增的文件要再调一次 Tools.load；相对路径按当前工作目录解析；
+  目录里后来新增的文件要再调一次 Agent.Tool.load；相对路径按当前工作目录解析；
 - 一个文件一个工具对象，对象上多一个 path（文件的绝对路径），宿主据此映射回插件；
 - 首次并行读全部元数据（每个文件一个子进程，tools/spawn.read，单个约 3 秒超时）；
 - 热更新：name / description / parameters / timeout 是 getter，每次读都看一眼文件的修改时间（statSync，很便宜），
@@ -26,14 +26,14 @@ import { join, resolve } from 'node:path'
 import type { Tool } from '../types.ts'
 import { read, spawn, type ChildResult } from './spawn.ts'
 
-// Tools.load 产出的工具对象：多一个只读的 path。
+// Agent.Tool.load 产出的工具对象：多一个只读的 path。
 export type FileTool = Tool & { readonly path: string }
 
 /*
 load：按文件头的规则返回工具对象，顺序与 paths（及目录展开后）的顺序一致。
 */
 export async function load(paths: string[]): Promise<FileTool[]> {
-    if (!Array.isArray(paths)) throw new TypeError('Tools.load needs an array of tool file / directory paths')
+    if (!Array.isArray(paths)) throw new TypeError('Agent.Tool.load needs an array of tool file / directory paths')
     const files: string[] = []
     for (const raw of paths) {
         const path = resolve(String(raw))

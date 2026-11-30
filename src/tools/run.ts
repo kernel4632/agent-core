@@ -10,7 +10,7 @@ run：执行一轮里模型发出的全部工具调用。全部并行、不设�
 - 每次调用 tool.run(args, { signal, toolCallId, onOutput })；signal 是这一次调用自己的取消器，stop() 或超时都会 abort 它；
 - 和 abort 赛跑，谁先到算谁：stop() 一到立刻写"工具执行已取消"（cancelled），超时一到写"工具执行超时"，
   不等工具自己停下——没接 signal 的内存工具会在后台继续跑，它晚到的结果直接丢掉，之后的 onOutput 也不再转发；
-  工具文件（Tools.load）的子进程听 signal，abort 时直接 SIGKILL；
+  工具文件（Agent.Tool.load）的子进程听 signal，abort 时直接 SIGKILL；
 - 返回值交给 shape（toModelOutput、成形、按 limit 截断）；run 抛错变成带 error 的结果，正文就是错误信息；
 - 失败（取消、超时、抛错）时把工具已经通过 onOutput 产出的内容放在原因前面，模型能看到它跑到了哪一步；
 - 名字找不到（模型编的、或这一轮刚被宿主删掉）：返回 error 结果，告诉模型这个工具不存在；

@@ -4,7 +4,7 @@ spawn / read：工具文件的子进程。工具文件的每次执行、每次�
 
 调用示例（都在同目录 load.ts 里）：
     const result = await spawn({ path, args, toolCallId }, { signal, onOutput })   // 执行一次；signal abort 就立刻 SIGKILL
-    const meta = await read(path)          // 读元数据：Tools.load 首次并行读
+    const meta = await read(path)          // 读元数据：Agent.Tool.load 首次并行读
     const meta = read(path, true)          // 同步读：getter 发现文件改过时用（getter 不能 await）
 
 启动方式：用 process.execPath（当前运行时自己）而不是写死 'bun'——将来宿主打成 Bun 单文件可执行程序时，

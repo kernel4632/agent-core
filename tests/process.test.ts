@@ -1,12 +1,12 @@
 /*
-工具执行与子进程的测试：工具对象（内存工具）的执行、取消、超时；Tools.load 读工具文件、热更新、坏文件警告；
+工具执行与子进程的测试：工具对象（内存工具）的执行、取消、超时；Agent.Tool.load 读工具文件、热更新、坏文件警告；
 stop() 立即生效（子进程被杀、不配合的内存工具不等）、只停本实例；核心里已经没有 MCP。这些用例会真的起子进程，所以单独放一个文件。
 */
 
 import { describe, expect, test } from 'bun:test'
 import { utimesSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { Agent, Tools } from '../index.ts'
+import { Agent } from '../index.ts'
 import type { Event, Message, Tool } from '../index.ts'
 import { folder, script, tools, tool, toolNames } from './helpers.ts'
 
@@ -135,7 +135,7 @@ describe('stop()', () => {
     })
 })
 
-describe('Tools.load', () => {
+describe('Agent.Tool.load', () => {
     test('目录展开成工具对象，带 path；坏文件（语法错误、契约不符、顶层死循环、路径不存在）不让 load 失败，每轮跳过并只警告一次', async () => {
         const dir = folder({
             'good.ts': tool('good', 'return "好"'),
@@ -143,7 +143,7 @@ describe('Tools.load', () => {
             'norun.ts': "export default { name: 'norun', description: 'x', parameters: { type: 'object' } }",
             'spin.ts': "while (true) {}\nexport default {}",
         })
-        const loaded = await Tools.load([dir, join(dir, 'missing.ts')])
+        const loaded = await Agent.Tool.load([dir, join(dir, 'missing.ts')])
         expect(loaded.map(one => one.path.split(/[\\/]/).pop())).toEqual(['good.ts', 'norun.ts', 'spin.ts', 'syntax.ts', 'missing.ts'])
         const { model, calls } = script([{ calls: [{ name: 'good' }] }, { text: '好' }])
         const warnings: string[] = []
@@ -159,7 +159,7 @@ describe('Tools.load', () => {
     test('热更新：改了文件，下一轮请求就用新的名字、描述、参数和代码；改坏了跳过并警告，修好了自动恢复', async () => {
         const dir = folder({ 'a.ts': tool('a', 'return "旧"') })
         const file = join(dir, 'a.ts')
-        const [loaded] = await Tools.load([file])
+        const [loaded] = await Agent.Tool.load([file])
         let tick = Date.now() / 1000
         const rewrite = (source: string) => { writeFileSync(file, source); tick += 10; utimesSync(file, tick, tick) } // 保证 mtime 一定变
         const { model, calls } = script([{ calls: [{ name: 'a' }] }, { calls: [{ name: 'b' }] }, { text: '好' }])

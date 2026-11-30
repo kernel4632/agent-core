@@ -3,7 +3,7 @@
 主进程从不 import 工具文件，所以工具顶层的死循环、副作用只会卡住这个子进程，stop() 直接 kill 即可。
 
 两种用法，一个子进程只做一件事：
-- 读元数据（Tools.load 和它的 getter 用，可能是同步启动）：环境变量 AGENT_CORE_META 是文件路径，
+- 读元数据（Agent.Tool.load 和它的 getter 用，可能是同步启动）：环境变量 AGENT_CORE_META 是文件路径，
   导入、校验后把 MARK + { ok, meta | error } 写到 stdout 末尾就退出；工具顶层打的日志在它前面，主进程只认最后一个 MARK；
 - 执行一次：走 Bun 的 IPC 通道（和工具自己的 stdout / stderr 分开，工具随便打日志都不会弄坏协议）：
     子 → 主   { ready: true }                          起来了，可以派活

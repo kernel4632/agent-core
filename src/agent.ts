@@ -4,7 +4,7 @@ Agent：唯一的状态持有者。宿主能直接读写的状态都是实例上
 调用示例：
     const weather = { name: 'weather', description: '查天气', parameters: { type: 'object', properties: { city: { type: 'string' } } },
         run: (args, { signal }) => fetch(`https://wttr.in/${args.city}?format=3`, { signal }).then(r => r.text()) }
-    const agent = Agent.create({ model: 'gpt-4o', baseURL, apiKey, system: '你是一个助手。', tools: [weather, ...await Tools.load(['/plugins/a/'])] })
+    const agent = Agent.create({ model: 'gpt-4o', baseURL, apiKey, system: '你是一个助手。', tools: [weather, ...await Agent.Tool.load(['/plugins/a/'])] })
     const { reason, text, usage, output } = await agent.send('帮我做件事', { onEvent: e => render(e) })
     agent.tools = agent.tools.filter(tool => tool.name !== 'weather')     // 关掉一个工具：下一次请求就没有它
     agent.config = { ...agent.config, model: 'claude-sonnet-4' }          // 中途换模型：下一轮生效
@@ -13,12 +13,12 @@ Agent：唯一的状态持有者。宿主能直接读写的状态都是实例上
     const reply = await Agent.LLM.ask({ model, baseURL, apiKey, messages })  // 不建实例也能直接问模型
 
 公开状态（宿主直接读写）：config、history、tools（工具对象数组）、contextRatio、ratios，以及 id。
-方法统一是"名字.动词"、只用一个动词（send / stop / compact、LLM.ask），缩写全大写（LLM）。
-核心只认工具对象，不认识文件路径和 MCP：读文件用包里另外导出的 Tools.load，MCP 由宿主自己接成工具对象。
+方法统一是"名字.动词"、只用一个动词（send / stop / compact、LLM.ask、Tool.load），缩写全大写（LLM）。
+核心只认工具对象，不认识文件路径和 MCP：读文件用 Agent.Tool.load，MCP 由宿主自己接成工具对象。
 私有状态（#internal，不对外）：当前运行的取消器、当前运行、警告去重。
 每个实例完全隔离，不共享任何可变状态；一个实例就是一段对话，核心里没有"会话"概念，要多段对话就 create 多个实例。
 
-导入：loop/run（run）、loop/compact（compact）、history（record）、model/ask（挂到 Agent.LLM）、utils/errors（cancelled）。
+导入：loop/run（run）、loop/compact（compact）、history（record）、model/ask（挂到 Agent.LLM）、tools/load（挂到 Agent.Tool）、utils/errors（cancelled）。
 */
 
 import { nanoid } from 'nanoid'
@@ -27,11 +27,14 @@ import { run } from './loop/run.ts'
 import { compact } from './loop/compact.ts'
 import { record } from './history.ts'
 import { ask } from './model/ask.ts'
+import { load } from './tools/load.ts'
 import { cancelled } from './utils/errors.ts'
 
 export class Agent {
     // 问模型的公开封装：Agent.LLM.ask(request, onEvent)，独立于任何实例。
     static readonly LLM = { ask }
+    // 读工具文件的辅助函数：Agent.Tool.load(paths)，独立于任何实例；loop 不导入它。
+    static readonly Tool = { load }
 
     id: string                          // 实例 id：给宿主区分自己建的多个 Agent（例如持久化时当文件名），核心不使用
     config: Config                      // 活配置：每轮现读

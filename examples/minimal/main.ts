@@ -9,7 +9,7 @@
 */
 
 import { fileURLToPath } from 'node:url'
-import { Agent, Tools } from '../../index.ts' // 直接 import 仓库源码入口，Bun 会就地编译运行。
+import { Agent } from '../../index.ts' // 直接 import 仓库源码入口，Bun 会就地编译运行。
 
 // --- 假模型：一个最小的 OpenAI 兼容接口，按"有没有收到工具结果"回两种回答 ---
 const server = Bun.serve({
@@ -24,7 +24,7 @@ const server = Bun.serve({
     },
 })
 
-// --- 创建 Agent：配置平铺；tools 是工具对象数组，这里用 Tools.load 把 tools/ 目录里的工具文件读成对象 ---
+// --- 创建 Agent：配置平铺；tools 是工具对象数组，这里用 Agent.Tool.load 把 tools/ 目录里的工具文件读成对象 ---
 const agent = Agent.create({
     baseURL: `http://127.0.0.1:${server.port}/v1`,
     apiKey: 'k',        // 假模型不校验。
@@ -32,7 +32,7 @@ const agent = Agent.create({
     stream: false,      // 非流式，响应形状最简单。
     system: '你是一个助手，需要打招呼时请调用 say_hello 工具。',
     noToolRounds: 1,    // 演示用：模型一停手就结束。
-    tools: await Tools.load([fileURLToPath(new URL('./tools', import.meta.url))]),
+    tools: await Agent.Tool.load([fileURLToPath(new URL('./tools', import.meta.url))]),
 })
 
 // --- 发指令，等循环结束；回调按次传入 ---

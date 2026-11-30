@@ -9,7 +9,7 @@
 3. tsc 按 tsconfig.build.json 生成 .d.ts，并把声明里的相对导入 `./x.ts` 改写成 `./x.js`，
    让没开 allowImportingTsExtensions 的使用方也能解析（TS 会把 .js 映射到同名 .d.ts）。
 
-自检：在临时目录导入产物，用 Tools.load 读一个工具文件，用一个假的 OpenAI 兼容服务跑一次"模型调工具 → 子进程执行 → 再回答"，
+自检：在临时目录导入产物，用 Agent.Tool.load 读一个工具文件，用一个假的 OpenAI 兼容服务跑一次"模型调工具 → 子进程执行 → 再回答"，
 再改一下工具文件确认 getter 同步重读元数据也能用——两种启动方式（异步执行、同步读元数据）都确认内联的子进程入口真的能跑。
 */
 
@@ -68,9 +68,9 @@ try {
     await writeFile(join(temp, 'echo.js'), "export default { name: 'echo', description: 'echo', parameters: { type: 'object', properties: { value: { type: 'string' } } }, run: ({ value }) => `done:${value}` }\n")
     const script = `
         import { writeFileSync, utimesSync } from 'node:fs'
-        import { Agent, Tools } from ${JSON.stringify(pathToFileURL(filename).href)}
+        import { Agent } from ${JSON.stringify(pathToFileURL(filename).href)}
         const file = ${JSON.stringify(join(temp, 'echo.js'))}
-        const tools = await Tools.load([file])
+        const tools = await Agent.Tool.load([file])
         const agent = Agent.create({ baseURL: 'http://127.0.0.1:${server.port}/v1', model: 'test', stream: false, tools, noToolRounds: 1 })
         const answer = await agent.send('hi')
         const result = agent.history.find(message => message.role === 'tool')?.content[0]?.output?.value

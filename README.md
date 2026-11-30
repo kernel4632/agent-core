@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/kernel4632/agent-core)](https://github.com/kernel4632/agent-core/releases/latest)
 
 一个轻量的 AI Agent 核心包（TypeScript，运行在 Bun 上）。给它一个模型和一组工具对象，
-它就自动循环"问模型 → 执行工具 → 再问模型"，直到任务完成。工具可以直接在内存里写，也可以用 `Tools.load` 从文件读（在子进程里跑）。
+它就自动循环"问模型 → 执行工具 → 再问模型"，直到任务完成。工具可以直接在内存里写，也可以用 `Agent.Tool.load` 从文件读（在子进程里跑）。
 
 ---
 
@@ -15,7 +15,7 @@
 - [安装](#安装)
 - [5 分钟快速上手](#5-分钟快速上手)
 - [工具](#工具)
-- [工具文件：Tools.load](#工具文件toolsload)
+- [工具文件：Agent.Tool.load](#工具文件agenttoolload)
 - [接 MCP](#接-mcp)
 - [API 参考](#api-参考)
 - [上下文与压缩](#上下文与压缩)
@@ -49,12 +49,12 @@ flowchart TD
 内部状态（取消器、当前运行、警告去重）是私有字段，模块里没有任何全局可变状态，多个实例完全隔离。
 
 **② 核心只认工具对象。** `tools` 是工具对象数组：`{ name, description, parameters, run(args, { signal, toolCallId, onOutput }), timeout?, toModelOutput? }`。
-工具从哪来核心一概不管：内存里直接写、`Tools.load` 读文件、宿主自己把 MCP 服务器的工具包成对象，都是一样的对象。
+工具从哪来核心一概不管：内存里直接写、`Agent.Tool.load` 读文件、宿主自己把 MCP 服务器的工具包成对象，都是一样的对象。
 每一轮请求前现读每个对象的 `name` / `description` / `parameters`，所以对象变了、数组增删了，下一轮就生效。
 插件、技能、开关、MCP 连接这些概念属于宿主，核心不知道它们是什么。
 
 **③ `stop()` 立即生效，不等工具。** 核心给每次 `run` 一个 `AbortSignal`，并让 `run` 和 abort 赛跑：`stop()` 一到就把调用记成"工具执行已取消"、循环立刻收尾，
-工具晚到的结果直接丢掉。愿意配合的工具自己听 `signal`；`Tools.load` 读出来的文件工具跑在子进程里，abort 时直接被 SIGKILL，
+工具晚到的结果直接丢掉。愿意配合的工具自己听 `signal`；`Agent.Tool.load` 读出来的文件工具跑在子进程里，abort 时直接被 SIGKILL，
 工具死循环、崩溃都不会拖垮 Agent。
 
 **④ history 只增不删，只有 loop 写它。** 模型消息、工具结果按发生顺序追加；压缩也只追加一条 `role: 'compact'` 的总结。
@@ -113,14 +113,14 @@ const sayHello = {
 第二步，创建 Agent 并发送指令：
 
 ```ts
-import { Agent, Tools } from '@kernel4632/agent-core'
+import { Agent } from '@kernel4632/agent-core'
 
 const agent = Agent.create({
     baseURL: 'https://api.openai.com/v1',
     apiKey: process.env.OPENAI_API_KEY,
     model: 'gpt-4o',
     system: '你是一个助手。',
-    tools: [sayHello, ...await Tools.load(['/abs/path/to/tools'])],   // 内存工具和文件工具可以混用
+    tools: [sayHello, ...await Agent.Tool.load(['/abs/path/to/tools'])],   // 内存工具和文件工具可以混用
 })
 
 const { reason, text, usage } = await agent.send('请向世界打个招呼', {
@@ -154,18 +154,18 @@ const { reason, text, usage } = await agent.send('请向世界打个招呼', {
   失败时把工具已经通过 `onOutput` 产出的内容（头尾各保留一段）放在原因前面，模型能看到它跑到了哪一步。
 - **停止和超时：** 都会 abort `signal`，核心不等工具自己停下，立刻写结果（"工具执行已取消" / "工具执行超时"）。
   没接 `signal` 的内存工具会在后台继续跑完（结果和之后的输出都丢掉）——如果它会改文件，`stop()` 之后文件可能还在变，所以长任务请接 `signal`。
-  同步死循环的内存工具会卡住整个进程，这类工具请用文件写、经 `Tools.load` 放进子进程。
+  同步死循环的内存工具会卡住整个进程，这类工具请用文件写、经 `Agent.Tool.load` 放进子进程。
 - **调用本身无效**（参数解析失败、工具不存在）：不问 `onPermission`、不执行，直接写一条"工具调用无效：原因"结果让模型自己改。
 - 工具和 Agent 权限相同（文件、网络、环境变量）。危险操作请在宿主的 `onPermission` 里拦。
 
 ---
 
-## 工具文件：Tools.load
+## 工具文件：Agent.Tool.load
 
-`Tools.load(paths)` 把工具文件 / 目录读成工具对象。它只是包里另外导出的辅助函数，核心循环不认识文件路径。
+`Agent.Tool.load(paths)` 把工具文件 / 目录读成工具对象。它挂在 `Agent` 上，和 `Agent.LLM.ask` 一样独立于任何实例；核心循环不认识文件路径。
 
 ```ts
-const local = await Tools.load(['/plugins/a/', '/plugins/b/tool.ts'])
+const local = await Agent.Tool.load(['/plugins/a/', '/plugins/b/tool.ts'])
 agent.tools = [...local, weather]
 agent.tools = agent.tools.filter(tool => !('path' in tool && String(tool.path).startsWith('/plugins/a/')))   // 关掉插件 a
 ```
@@ -182,13 +182,13 @@ export default {
 ```
 
 - **一个文件一个工具对象**，对象上多一个 `path`（绝对路径），宿主据此映射回插件。目录在调用的那一刻展开成 `.ts` / `.js` / `.mjs`（不含 `.d.ts`，不递归），按文件名排序；
-  目录里后来新增的文件要再调一次 `Tools.load`。
+  目录里后来新增的文件要再调一次 `Agent.Tool.load`。
 - **每次执行一个子进程。** 用 `process.execPath`（当前 Bun）启动，经 IPC 通信；`stop()` 或超时时直接 SIGKILL，不给工具任何反应时间。
   工具的 stdout / stderr（`console.log`、它起的孙进程的输出）通过 `tool-output` 事件实时转给宿主，不会污染协议。
   崩溃的错误里带上已输出的部分；被系统 SIGKILL（常见于内存不足）和被 `stop()` 取消分开说明。
 - **热更新。** 对象的 `name` / `description` / `parameters` / `timeout` 是 getter：每次读都看一眼文件修改时间，变了就同步重读一次元数据
   （起一个子进程，通常几十毫秒）。核心每轮请求前都会读它们，所以改了文件下一轮就生效；`run` 每次都起新子进程，代码改动同样立即生效。
-- **坏文件不会拖垮循环：** 读不出来（语法错、导出不合法、加载超过 3 秒、路径不存在）的文件不会让 `Tools.load` 失败，
+- **坏文件不会拖垮循环：** 读不出来（语法错、导出不合法、加载超过 3 秒、路径不存在）的文件不会让 `Agent.Tool.load` 失败，
   对应对象的 getter 抛出原因，核心每轮跳过它并发一条 `warning`（只发一次）；按修改时间记住，文件没改之前不会重读，修好了下一轮自动恢复。
 
 ---
@@ -325,6 +325,10 @@ agent.tools = [...agent.tools, ...github]
 `reasoning` 是这次回复的思考全文（没有思考就是空串），`text` 是正文全文：流式时宿主可以拿它们核对推送过的片段有没有漏。
 `onEvent` 收到这次请求的 `request-start` / `text` / `reasoning` / `tool-input-start` / `tool-input` / `tool-call` / `request-end` / `request-error`（含重试）；不执行工具，所以没有 `tool-run` 之后的事件。`tools` 只要 `{ description, parameters }`，不会执行。
 
+### `Agent.Tool.load(paths)`
+
+把工具文件 / 目录读成工具对象，返回的对象可直接放进 `agent.tools`。详见[工具文件：Agent.Tool.load](#工具文件agenttoolload)。
+
 ### 公开字段
 
 | 字段 | 说明 |
@@ -372,9 +376,9 @@ history 里发不出去的消息（`system`、未知 role、没有 content）跳
 ## 项目架构
 
 ```
-index.ts                包入口：导出 Agent、Tools（Tools.load）和类型
+index.ts                包入口：导出 Agent（Agent.LLM.ask、Agent.Tool.load）和类型
 src/
-  agent.ts              唯一的状态持有者：create / send / stop / compact、Agent.LLM
+  agent.ts              唯一的状态持有者：create / send / stop / compact、Agent.LLM、Agent.Tool
   loop/run.ts           一次 send 的完整循环（loop 是 history 唯一的写入者）
   loop/compact.ts       压缩：拼总结请求、问模型、写 role:compact、发 compact-end
   loop/decide.ts        每轮结束后的继续 / 提醒 / 结束判定
@@ -384,7 +388,7 @@ src/
   model/text-tools/     文字协议工具：describe 描述、parse 解析
   tools/run.ts          并行执行一轮的工具调用：传 signal、和 abort / 超时赛跑、整形截断
   tools/shape.ts        工具对象校验（verify）、结果整形与截断（shape）
-  tools/load.ts         Tools.load：文件 / 目录 → 工具对象（getter 热更新），核心循环不导入它
+  tools/load.ts         Agent.Tool.load：文件 / 目录 → 工具对象（getter 热更新），loop 不导入它
   tools/spawn.ts        工具文件的子进程：执行（IPC，abort 即 SIGKILL）、读元数据（可同步）
   tools/child.ts        子进程入口
   history.ts            追加、按回合切分、未答复的调用
@@ -413,7 +417,7 @@ bun run build     # 打包 dist/agent-core.js + dist/types，并在临时目录�
 ## 这个包不做什么
 
 - **不保存对话。** `history` 就是内存里的数组，存库、按用户隔离由宿主做（`step` 事件是落盘的好时机）。
-- **不管插件、技能和 MCP。** 插件 → 工具的映射、开关、渲染、MCP 连接都在宿主；核心只看这一轮的工具对象（`Tools.load` 的对象带 `path` 方便宿主分发）。
+- **不管插件、技能和 MCP。** 插件 → 工具的映射、开关、渲染、MCP 连接都在宿主；核心只看这一轮的工具对象（`Agent.Tool.load` 的对象带 `path` 方便宿主分发）。
 - **不算钱。** `usage` 是原始 token 数。
 - **不做用户、权限和沙箱。** 只有 `onPermission` 一个挂钩点。
 - **不管并发排队和限流。** 一个实例就是一段对话；要多段对话就建多个实例。
