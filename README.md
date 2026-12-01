@@ -30,11 +30,11 @@
 
 ```mermaid
 flowchart TD
-    app["你的程序"] --> create["Agent.create()"]
-    create --> send["agent.send()"]
-    send --> loop["loop：自动循环"]
-    loop --> llm["model：问模型"]
-    loop --> tool["tools：执行工具对象的 run"]
+    app["你的程序"] --> create["Agent.create"]
+    create --> send["agent.send"]
+    send --> loop["自动循环"]
+    loop --> llm["问模型"]
+    loop --> tool["执行工具 run"]
     tool --> loop
 ```
 
@@ -78,6 +78,25 @@ request: {
 
 **⑤ 停不停由模型和工具决定，没有"最大轮数"。** 模型不调工具时，先临时挂一句提醒再问（不进 history），
 连续 `loop.idleRounds` 轮（默认 3）都不调才结束；工具返回 `stop: true` 立即结束。提醒文字由 `loop.idleReminder` 决定，只挂在下一次请求上。
+
+```mermaid
+flowchart TD
+    A["现挑上下文"] --> C{"是否先压缩"}
+    C -->|是| P["调用 compact"]
+    C -->|否| B
+    P --> B["问一次模型"]
+    B --> D{"要调工具"}
+    D -->|要| E["并行执行"]
+    E --> F{"工具要求停止"}
+    F -->|是| T["返回 tool-stop"]
+    F -->|否| A
+    D -->|不要| G{"完成或没有工具"}
+    G -->|是| R1["返回 finished"]
+    G -->|否| I{"空转达到 idleRounds"}
+    I -->|是| R2["返回 no-tool"]
+    I -->|否| H["挂上 idleReminder"]
+    H --> B
+```
 
 ---
 
@@ -133,6 +152,12 @@ const { reason, text, usage } = await agent.send('请向世界打个招呼', {
 ---
 
 ## 工具
+
+```mermaid
+flowchart TD
+    src["内存对象 或 Agent.Tool.load 或 宿主包装的 MCP"] --> arr["agent.tools"]
+    arr --> core["核心只认工具对象"]
+```
 
 ```ts
 {
@@ -264,6 +289,20 @@ agent.tools = [...agent.tools, ...github]
 回调只剩一个：按次传入可选的 `onEvent`。通知和需要宿主作答的事都走事件；宿主通过事件对象上的方法作答（`e.deny()` / `e.inject()`），而不是靠返回值。
 抛错或返回被拒绝的 Promise 都不影响循环。返回 Promise 时，`message`、`before-ask`、`tool-call`、`tool-run`、`step` 会被等待，其余流式片段不等（不给模型输出加节流阀）。
 `before-ask.inject` 和 `tool-call.deny` 是方法，不会被 `JSON.stringify` 进去，经 SSE 转发时只带数据字段。
+
+```mermaid
+flowchart TD
+    ba["before-ask"] --> inj{"调用 e.inject"}
+    inj -->|是| tmp["提示只挂本轮"]
+    inj -->|否| req["问模型"]
+    tmp --> req
+    req --> tc["tool-call"]
+    tc --> den{"调用 e.deny"}
+    den -->|是| no["拒绝并写回结果"]
+    den -->|否| run["tool-run 执行"]
+    run --> st["step"]
+    no --> st
+```
 
 事件都是纯数据，宿主可以原样经 SSE 转给前端；每件真实发生的事恰好一条事件：
 
