@@ -153,7 +153,7 @@ describe('模型错误', () => {
         let fails = 2
         const { model } = script([() => { if (fails-- > 0) throw error(503, '忙'); return { text: '好' } }])
         const events: any[] = []
-        const answer = await Agent.create({ model, stream: false, retryBaseDelay: 0 }).send('hi', { onEvent: event => { events.push(event) } })
+        const answer = await Agent.create({ model, stream: false, retry: { baseDelay: 0 } }).send('hi', { onEvent: event => { events.push(event) } })
         expect(answer.text).toBe('好')
         expect(events.map(event => `${event.type}:${event.attempt ?? ''}`)).toEqual(['message:', 'before-ask:', 'request-start:1', 'message:', 'request-error:1', 'request-start:2', 'request-error:2', 'request-start:3', 'request-end:', 'message:', 'step:'])
         expect(events[4]).toMatchObject({ error: { kind: 'server', statusCode: 503 }, retry: { delay: 0 } })
@@ -162,7 +162,7 @@ describe('模型错误', () => {
         expect(events.filter(event => event.type === 'message' && event.message.role === 'error')).toHaveLength(1) // 相同错误不重复写入、不重复发
         const broken = script([() => { throw error(503, '忙') }])
         const last: any[] = []
-        const failure = await Agent.create({ model: broken.model, stream: false, retryMaxTries: 0 }).send('hi', { onEvent: event => { last.push(event) } }).catch(e => e)
+        const failure = await Agent.create({ model: broken.model, stream: false, retry: { maxTries: 0 } }).send('hi', { onEvent: event => { last.push(event) } }).catch(e => e)
         expect(failure.kind).toBe('server')
         expect(last.map(event => event.type)).toEqual(['message', 'before-ask', 'request-start', 'message', 'request-error'])
         expect(last[4].retry).toBeUndefined()
@@ -171,7 +171,7 @@ describe('模型错误', () => {
     test('requestTimeout 到点贴 kind timeout', async () => {
         const { model } = script([{ text: '永远不会到' }])
         model.doGenerate = (options: any) => new Promise((_, reject) => options.abortSignal?.addEventListener('abort', () => reject(options.abortSignal.reason)))
-        const failure = await Agent.create({ model, stream: false, requestTimeout: 100, retryMaxTries: 0 }).send('hi').catch(e => e)
+        const failure = await Agent.create({ model, stream: false, requestTimeout: 100, retry: { maxTries: 0 } }).send('hi').catch(e => e)
         expect(failure.kind).toBe('timeout')
     })
 
@@ -432,7 +432,7 @@ describe('问模型出错写进 history', () => {
 
     test('每次重试前记一条，和上一条相同的不重复；成功后照常回答', async () => {
         const { model } = script([fail(503, '服务繁忙'), fail(503, '服务繁忙'), fail(429, '太快了'), { text: '好了' }])
-        const agent = Agent.create({ model, stream: false, retryBaseDelay: 1 })
+        const agent = Agent.create({ model, stream: false, retry: { baseDelay: 1 } })
         expect((await agent.send('hi')).text).toBe('好了')
         const list = errors(agent.history)
         expect(list.map(one => one.content)).toEqual(['模型请求出错（服务端出错，HTTP 503）：服务繁忙', '模型请求出错（被限流，HTTP 429）：太快了'])
@@ -443,10 +443,10 @@ describe('问模型出错写进 history', () => {
 
     test('最终失败也记；和重试前那条相同就不再追加', async () => {
         const { model } = script([fail(401, 'key 不对')])
-        const agent = Agent.create({ model, stream: false, retryBaseDelay: 1, retryMaxTries: 1 })
+        const agent = Agent.create({ model, stream: false, retry: { baseDelay: 1, maxTries: 1 } })
         await expect(agent.send('hi')).rejects.toMatchObject({ kind: 'auth' })
         expect(errors(agent.history).map(one => one.request.attempt ?? 'final')).toEqual([1])
-        const once = Agent.create({ model: script([fail(400, '参数错')]).model, stream: false, retryMaxTries: 0 })
+        const once = Agent.create({ model: script([fail(400, '参数错')]).model, stream: false, retry: { maxTries: 0 } })
         await expect(once.send('hi')).rejects.toMatchObject({ kind: 'request' })
         expect(errors(once.history).map(one => one.request)).toEqual([{ kind: 'request', statusCode: 400, model: 'mock-model', protocol: 'chat', final: true }])
     })
@@ -462,7 +462,7 @@ describe('问模型出错写进 history', () => {
     })
 
     test('压缩请求出错按同一规则记，request 带 compact: true；压缩不沿用主配置的 maxTokens', async () => {
-        const broken = Agent.create({ model: script([fail(500, '挂了')]).model, stream: false, retryMaxTries: 0, history: [{ id: 'a', role: 'user', content: 'hi' }, { id: 'b', role: 'assistant', content: '你好' }] as any })
+        const broken = Agent.create({ model: script([fail(500, '挂了')]).model, stream: false, retry: { maxTries: 0 }, history: [{ id: 'a', role: 'user', content: 'hi' }, { id: 'b', role: 'assistant', content: '你好' }] as any })
         await expect(broken.compact()).rejects.toMatchObject({ kind: 'server' })
         expect(errors(broken.history)[0].request).toMatchObject({ kind: 'server', compact: true, final: true })
         const { model, calls } = script([{ text: '总结' }])

@@ -25,18 +25,11 @@ export const DEFAULT_MAX_DELAY = 600000
 export interface Attempt { attempt: number; signal: AbortSignal }
 
 /*
-options：把 config 里平铺的重试字段收拢成 RetryOptions。主请求（loop/run）和压缩请求（loop/compact）都要用，
-所以放在这里，规则只写一处。没写的字段保持 undefined，由 retry 补默认值。
+options：把 config 里的重试字段收拢成 RetryOptions。主请求（loop/run）和压缩请求（loop/compact）都要用，
+所以放在这里，规则只写一处。requestTimeout 作为单次超时传入；没写的字段保持 undefined，由 retry 补默认值。
 */
 export function options(config: Config): RetryOptions {
-    return {
-        maxTries: config.retryMaxTries ?? undefined,
-        maxElapsed: config.retryMaxElapsed,
-        baseDelay: config.retryBaseDelay,
-        maxDelay: config.retryMaxDelay,
-        timeout: config.requestTimeout,
-        filter: config.retry,
-    }
+    return { ...config.retry, timeout: config.requestTimeout ?? config.retry?.timeout }
 }
 
 /*

@@ -43,7 +43,7 @@ afterAll(() => { for (const relay of relays.values()) relay.stop() })
 // 场景公共参数：Agent.LLM.ask 用 request()，Agent.create 用 config()；重试最多 1 次、单次 5 分钟（录制时防止无限重试烧额度）。
 const base = (m: Target, scenario: string) => ({ model: m.model, protocol: m.protocol, baseURL: relayOf(m.port).url(m.protocol, m.model, scenario, m.base), apiKey: KEY, maxTokens: 400 })
 const request = (m: Target, scenario: string, extra: Partial<AskRequest> = {}): AskRequest => ({ ...base(m, scenario), messages: [], retry: { maxTries: 1, timeout: 400_000, baseDelay: 10 }, ...extra })
-const config = (m: Target, scenario: string, extra: Partial<Config> = {}): Config => ({ ...base(m, scenario), retryMaxTries: 1, requestTimeout: 400_000, retryBaseDelay: 10, loop: { idleRounds: 1 }, ...extra })
+const config = (m: Target, scenario: string, extra: Partial<Config> = {}): Config => ({ ...base(m, scenario), requestTimeout: 400_000, retry: { maxTries: 1, baseDelay: 10 }, loop: { idleRounds: 1 }, ...extra })
 const user = (content: string) => [{ role: 'user' as const, content }]
 // 收集事件，返回按类型拼好的流式全文，用来和返回值逐字核对。
 const collect = (events: Event[] = []) => ({ events, onEvent: (event: Event) => void events.push(event), joined: (type: 'text' | 'reasoning') => events.map(one => (one.type === 'text' || one.type === 'reasoning') && one.type === type && !one.compact ? one.text : '').join('') })

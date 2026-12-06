@@ -83,12 +83,8 @@ export interface Config {
     output?: unknown                          // 结构化输出格式；有值就用，没值就不用
     requireUserEnd?: boolean                  // 端点要求对话以用户消息收尾；开启后末尾是 assistant 时自动补占位，不进 history
     loop?: LoopOptions                        // 循环收尾：连续几轮不调工具就结束、提醒文字
-    retryMaxTries?: number
-    retryMaxElapsed?: number
-    retryBaseDelay?: number
-    retryMaxDelay?: number
     requestTimeout?: number
-    retry?: RetryFilter
+    retry?: RetryOptions
 }
 
 // ---------- 2. 历史消息 ----------
