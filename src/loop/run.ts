@@ -28,7 +28,7 @@ history；utils/tokens、utils/errors。全部是向下或同目录，从不导�
 
 import type { JSONSchema7, ModelMessage } from 'ai'
 import type { Answer, AskRequest, Callbacks, Draft, Event, Reply, State, Tool, ToolResult, Usage } from '../types.ts'
-import { decide } from './decide.ts'
+import { decide, DEFAULT_IDLE_REMINDER } from './decide.ts'
 import { compact } from './compact.ts'
 import { build } from '../context/build.ts'
 import { ask } from '../model/ask.ts'
@@ -128,9 +128,9 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 if (signal.aborted) throw cancelled()
                 const prompt = texts.join('\n\n')
                 // requireUserEnd 端点（Gemini 及部分中转站）拒收 assistant 收尾的对话：
-                // 没有提醒、没有注入、末尾是 assistant 时补一条用户占位，与提醒同一待遇，不写进 history。
+                // 没有提醒、没有注入、末尾是 assistant 时补无工具调用提醒，与提醒同一待遇，不写进 history。
                 const trailing = !prompt && !extras.length && config.requireUserEnd && built.messages.at(-1)?.role === 'assistant'
-                const messages: ModelMessage[] = [...built.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : []), ...(trailing ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: '（请继续）' }] }] : [])]
+                const messages: ModelMessage[] = [...built.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : []), ...(trailing ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: config.loop?.idleReminder ?? DEFAULT_IDLE_REMINDER }] }] : [])]
                 const request: AskRequest = {
                     model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
                     cache: config.cache, provider: config.provider, maxTokens: config.maxTokens, stream: config.stream, includeUsage: config.includeUsage,
