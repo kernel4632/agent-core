@@ -47,6 +47,9 @@ function textOf(messages: CompactOutput): string {
     }).join('\n').trim()
 }
 
+// 压缩素材：工具结果替换成占位，减少压缩请求的 token，让模型聚焦对话和推理过程。
+const slim = (m: import('ai').ModelMessage) => m.role !== 'tool' ? m : { ...m, content: (m.content as any[]).map(p => ({ ...p, output: '[工具结果已省略]' })) }
+
 // 内置总结压缩：问模型写一段总结，返回一条 role:'compact' 消息和这次请求的用量。不写 history。
 async function summarize(state: State, callbacks: Callbacks, before: ReturnType<typeof build>, signal?: AbortSignal): Promise<{ messages: CompactOutput; usage: Usage }> {
     const config = state.config
@@ -64,7 +67,7 @@ async function summarize(state: State, callbacks: Callbacks, before: ReturnType<
         cache: config.cache, provider: config.provider, stream: config.stream, includeUsage: config.includeUsage,
         reasoning: config.reasoning,
         system,
-        messages: [...before.messages, { role: 'user', content: SUMMARY_PROMPT }],
+        messages: [...before.messages.map(slim), { role: 'user', content: SUMMARY_PROMPT }],
         retry: options(config), signal,
     }, relay)
     const summary = typeof reply.text === 'string' ? reply.text.trim() : ''
