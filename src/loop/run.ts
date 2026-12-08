@@ -7,7 +7,7 @@ loop：唯一的编排者，也是整个项目里唯一写 history 的地方。�
 
 run 的一轮（循环直到 decide 说结束，不设最大轮数）：
 1. 现读工具：agent.tools 里的每个工具对象过一遍 tools/shape.verify，拿到这一刻的快照（getter 也在这时读，文件改了就是新值），
-   不合格的（含坏工具文件）和重名的跳过并发 warning（同一条只警告一次），合成这一轮的工具描述表；
+   不合格的（含坏工具文件）和重名的跳过并发 warning（同一条只警告一次），合成工具描述表；每次尝试发给模型前再读一次；
 2. context/build 现拼上下文；over 为 true 就调 compact('auto') 后重新 build——"何时压"只在这里判断一处；
 3. 每次问模型前发 before-ask（会被等待）：宿主可 e.inject(文字或消息)，连同上一轮 decide 的提醒，只挂在这一次请求上，不写 history；
 4. model/ask 问模型（请求事件转给 onEvent；tool-call 先扣住，等写入 history 后再发）；拿到真实 usage 后校准 state.ratios；
@@ -21,7 +21,6 @@ run 的一轮（循环直到 decide 说结束，不设最大轮数）：
 
 每个出口（正常结束、stop()、出错）都会用 history.unanswered 给悬空的调用补一条"已取消"结果，保证 history 不坏。
 stop() 时 state.internal.controller 被 abort：ask 抛 kind 'aborted'，run 补完结果后以 cancelled() 拒绝。
-
 导入：同目录 decide、compact；context/build；model/ask；tools/shape（verify）、tools/run；
 history；utils/tokens、utils/errors。全部是向下或同目录，从不导入 agent。
 */
@@ -54,10 +53,9 @@ function add(total: Usage, usage: Usage): void {
 /*
 run：按文件头的八步跑完一次 send，返回最终结果。
 
-- 每一轮都从 state 现读 config / history / tools，宿主运行中改它们，下一轮立即生效；
+- 每一笔请求（含每次重试）前都从 state 现读 config / tools，宿主运行中改它们，下一笔就生效；
 - 宿主回调一律经 utils/errors.tell 调用：回调抛错或返回被拒绝的 Promise 都不影响循环；message / tool-run / step / tool-call / before-ask 会等它跑完；
-- 返回的 text 是最后一次模型回复的正文，steps 是这次 run 问了模型几轮，usage 是全部请求（含压缩请求）的合计，
-  output 是结构化输出（config.output 有值时）；和回调里实时给出的内容一致；
+- 返回的 text 是最后一次模型回复的正文，steps 是这次 run 问了模型几轮，usage 是全部请求（含压缩请求）的合计，output 是结构化输出（config.output 有值时）；和回调里实时给出的内容一致；
 - 连续不调工具的计数 idle、提醒文字、用量合计都是这次调用的局部变量，不进 state。
 */
 export async function run(state: State, callbacks: Callbacks = {}): Promise<Answer> {
@@ -71,40 +69,40 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
     try {
         while (true) {
             if (signal.aborted) throw cancelled()
-            const config = state.config                                 // 这一轮的配置快照：宿主运行中整份替换也只影响下一轮。
-
             // --- 1. 现读工具：每个工具对象 verify 一次拿快照；坏的、重名的跳过并警告一次；合成发给模型的描述表 ---
             const tools = new Map<string, Tool>()
-            for (const one of state.tools) {
-                try {
-                    const tool = verify(one)
-                    if (tools.has(tool.name)) throw new Error(`工具名 ${tool.name} 重复，已跳过后出现的那个`)
-                    tools.set(tool.name, tool)
-                } catch (error) {
-                    const message = (error as Error)?.message ?? String(error)
-                    if (!internal.warned.has(`tool:${message}`)) { internal.warned.add(`tool:${message}`); void emit({ type: 'warning', message }) }
+            let schemas: Record<string, { description: string; parameters: JSONSchema7 }> = {}
+            const readTools = () => {
+                tools.clear()
+                schemas = {}
+                for (const one of state.tools) {
+                    try {
+                        const tool = verify(one)
+                        if (tools.has(tool.name)) throw new Error(`工具名 ${tool.name} 重复，已跳过后出现的那个`)
+                        tools.set(tool.name, tool)
+                        schemas[tool.name] = { description: tool.description, parameters: tool.parameters }
+                    } catch (error) {
+                        const message = (error as Error)?.message ?? String(error)
+                        if (!internal.warned.has(`tool:${message}`)) { internal.warned.add(`tool:${message}`); void emit({ type: 'warning', message }) }
+                    }
                 }
             }
-            const schemas: Record<string, { description: string; parameters: JSONSchema7 }> = {}
-            for (const [name, tool] of tools) schemas[name] = { description: tool.description, parameters: tool.parameters }
-
+            readTools()
             // --- 2. 现拼上下文；超长就压一次再拼（每轮最多压一次：压完仍超长通常是压不动了，循环压只会烧钱）---
             let built = build(state, schemas, callbacks.onEvent)
             if (built.over) { add(usage, (await compact(state, callbacks, 'auto')).usage); built = build(state, schemas, callbacks.onEvent) }
 
             // --- 3–4. 每次问模型前发 before-ask（可 inject）；ask 的 tool-call 先扣住，写完 history 再带 deny 发出 ---
-            const name = typeof config.model === 'string' ? config.model : (config.model as { modelId?: string }).modelId
             // request-error 必须在这个同步回合里转给宿主（ask 不等待 onEvent）。若这里 await record，compact-start 会插到 request-error 前面。
             const relay = (event: Event) => {
                 if (event.type === 'tool-call') return                     // 扣住：等 assistant 写入 history 后再发，并带上 deny。
                 if (event.type === 'request-error' && !signal.aborted) {
                     const { message, ...error } = event.error
-                    void record(state.history, { role: 'error', content: message, request: { ...error, model: name, protocol: config.protocol ?? 'chat', ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
+                    void record(state.history, { role: 'error', content: message, request: { ...error, model: typeof state.config.model === 'string' ? state.config.model : (state.config.model as { modelId?: string }).modelId, protocol: state.config.protocol ?? 'chat', ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
                 }
                 return emit(event)
             }
-            let reply: Reply
-            let pending = reminder
+            let reply: Reply, pending = reminder
             reminder = ''
             for (let attempt = 0; ; attempt += 1) {
                 const extras: ModelMessage[] = []
@@ -127,20 +125,25 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 }
                 if (signal.aborted) throw cancelled()
                 const prompt = texts.join('\n\n')
-                // requireUserEnd 端点（Gemini 及部分中转站）拒收 assistant 收尾的对话：
-                // 没有提醒、没有注入、末尾是 assistant 时补无工具调用提醒，与提醒同一待遇，不写进 history。
-                const trailing = !prompt && !extras.length && config.requireUserEnd && built.messages.at(-1)?.role === 'assistant'
-                const messages: ModelMessage[] = [...built.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : []), ...(trailing ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: config.loop?.idleReminder ?? DEFAULT_IDLE_REMINDER }] }] : [])]
-                const request: AskRequest = {
-                    model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
-                    cache: config.cache, provider: config.provider, maxTokens: config.maxTokens, stream: config.stream, includeUsage: config.includeUsage,
-                    output: config.output, textTools: config.textTools, reasoning: config.reasoning,
-                    system: built.system, messages, tools: Object.keys(schemas).length ? schemas : undefined,
-                    retry: options(config), signal,
+                // requireUserEnd 端点（Gemini 及部分中转站）拒收 assistant 收尾的对话：没有提醒、没有注入、末尾是 assistant 时补无工具调用提醒，与提醒同一待遇，不写进 history。
+                const trailing = !prompt && !extras.length && state.config.requireUserEnd && built.messages.at(-1)?.role === 'assistant'
+                const messages: ModelMessage[] = [...built.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : []), ...(trailing ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: state.config.loop?.idleReminder ?? DEFAULT_IDLE_REMINDER }] }] : [])]
+                // 每次尝试（含 ask 内部重试）现拼配置、system、工具表：读宿主此刻的 agent.config / agent.tools；这一轮的 messages（历史 + 提醒 + before-ask 注入）已定，不再重拼。
+                const assemble = (): AskRequest => {
+                    const config = state.config
+                    readTools()
+                    const system = build(state, schemas, callbacks.onEvent).system
+                    return {
+                        model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
+                        cache: config.cache, provider: config.provider, maxTokens: config.maxTokens, stream: config.stream, includeUsage: config.includeUsage,
+                        output: config.output, textTools: config.textTools, reasoning: config.reasoning,
+                        system, messages, tools: Object.keys(schemas).length ? schemas : undefined,
+                        retry: options(config), signal,
+                    }
                 }
                 try {
-                    reply = await ask(request, relay)
-                    calibrate(state.ratios, config.model, { system: built.system, messages, tools: schemas }, reply.usage.inputTokens) // 和 build 估算用同一份内容，校准才对得上。
+                    reply = await ask(assemble, relay)
+                    calibrate(state.ratios, reply.request.model, { system: built.system, messages, tools: schemas }, reply.usage.inputTokens) // 和 build 估算用同一份内容，校准才对得上。
                     break
                 } catch (error) {
                     if (signal.aborted) throw cancelled()
@@ -167,7 +170,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
             }))
             const allowed = reply.toolCalls.filter(call => call.invalid === undefined && !signal.aborted && !denied.has(call.toolCallId))
             await Promise.all(allowed.map(call => emit({ type: 'tool-run', toolCallId: call.toolCallId, toolName: call.toolName })))
-            const ran = await execute(allowed, tools, { signal, limit: config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }) })
+            const ran = await execute(allowed, tools, { signal, limit: state.config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }) })
 
             // --- 7. 结果按调用顺序写回（被拒绝的写拒绝结果，被打断的写"已取消"）---
             const results: ToolResult[] = reply.toolCalls.map(call => allowed.includes(call)
@@ -184,7 +187,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
 
             // --- 8. 判断继续、提醒还是结束 ---
             idle = reply.toolCalls.length ? 0 : idle + 1
-            const decision = decide({ reply, results, idle, hasTools: Object.keys(schemas).length > 0 }, config)
+            const decision = decide({ reply, results, idle, hasTools: Object.keys(schemas).length > 0 }, state.config)
             if (decision.action === 'end') return { reason: decision.reason, text: reply.text, steps: step, usage: { ...usage }, ...(reply.output !== undefined ? { output: reply.output } : {}) }
             if (decision.action === 'remind') reminder = decision.reminder
         }

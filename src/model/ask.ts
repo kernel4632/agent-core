@@ -49,32 +49,37 @@ ask：按文件头的五步问一次模型，返回 Reply。
   textTools 模式下也是标准的 tool-call 块，这样 history 永远只有一种格式；
 - request.signal 取消时抛 kind 'aborted' 的错误；单次超时、重试次数、总时长都来自 request.retry。
 */
-export async function ask(request: AskRequest, onEvent?: (event: Event) => unknown): Promise<Reply> {
+export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (event: Event) => unknown): Promise<Reply> {
     const emit = (event: Event) => void tell(onEvent, event)             // 高频回调不等它；出错（含异步拒绝）吞掉。
-    const stream = request.stream ?? true                                 // 默认流式：用户能实时看到文字。
-    const model = typeof request.model === 'string' ? request.model : (request.model as { modelId?: string }).modelId ?? ''
+    const read = (): AskRequest => typeof source === 'function' ? source() : source // 现拼这一笔的函数，或调用方给死的一份请求。
+    let stream = true                                                     // 成功那次尝试用的：默认流式，用户能实时看到文字。
+    let model = ''
+    let spec: ReturnType<typeof describe> = null                          // 成功那次尝试的文字工具说明书；回复后解析调用要用它。
     // 失败说明：和 history 里那条 role:'error' 同一份正文（explain），宿主拿到的是纯数据。
     const failed = (error: unknown) => { const draft = explain(error)!; const { kind, statusCode } = draft.request as { kind: any; statusCode?: number }; return { kind, message: draft.content, ...(statusCode ? { statusCode } : {}) } }
-
-    // --- 2. 文字工具：说明书进 system，历史工具记录改写成文字，不发原生 tools ---
-    const spec = request.textTools ? describe(request.tools) : null
-    const system = spec ? [request.system, spec.instructions].filter(Boolean).join('\n\n') : request.system
-    // 思考块回传开关：默认摘掉（多数供应商不收），被摘空的 assistant 消息整条丢掉；'send' 原样发回。
-    const outgoing = request.reasoning === 'send' ? request.messages : request.messages.flatMap(message => {
-        if (!Array.isArray(message.content)) return [message]
-        const content = (message.content as { type: string }[]).filter(part => part.type !== 'reasoning')
-        return content.length ? [{ ...message, content } as ModelMessage] : []
-    })
-    const messages = spec ? render(outgoing) : outgoing
-    // 原生工具只给 schema 不给 execute：AI SDK 只会返回调用，执行由 loop 负责（调工具对象的 run）。
-    const tools = !spec && request.tools && Object.keys(request.tools).length
-        ? Object.fromEntries(Object.entries(request.tools).map(([name, one]) => [name, tool({ description: one.description, inputSchema: jsonSchema(one.parameters as any) })]))
-        : undefined
 
     let tries = 0                                                         // 已经发出的尝试次数（最终失败的 request-error 用）
     try {
         const result = await retry(async ({ attempt, signal }) => {
             tries = attempt
+            const request = read()                                        // 每次尝试现拼：重试期间宿主改了 model / provider / system / 工具表，这一笔就用新的。
+            stream = request.stream ?? true
+            model = typeof request.model === 'string' ? request.model : (request.model as { modelId?: string }).modelId ?? ''
+            // --- 2. 文字工具：说明书进 system，历史工具记录改写成文字，不发原生 tools ---
+            spec = request.textTools ? describe(request.tools) : null
+            const system = spec ? [request.system, spec.instructions].filter(Boolean).join('\n\n') : request.system
+            // 思考块回传开关：默认摘掉（多数供应商不收），被摘空的 assistant 消息整条丢掉；'send' 原样发回。
+            const outgoing = request.reasoning === 'send' ? request.messages : request.messages.flatMap(message => {
+                if (!Array.isArray(message.content)) return [message]
+                const content = (message.content as { type: string }[]).filter(part => part.type !== 'reasoning')
+                return content.length ? [{ ...message, content } as ModelMessage] : []
+            })
+            const messages = spec ? render(outgoing) : outgoing
+            // 原生工具只给 schema 不给 execute：AI SDK 只会返回调用，执行由 loop 负责（调工具对象的 run）。
+            const tools = !spec && request.tools && Object.keys(request.tools).length
+                ? Object.fromEntries(Object.entries(request.tools).map(([name, one]) => [name, tool({ description: one.description, inputSchema: jsonSchema(one.parameters as any) })]))
+                : undefined
+
             const start = Date.now()                                              // 计时只算成功的这一次尝试：失败的尝试各自记成 error。
             emit({ type: 'request-start', model, start, attempt })               // 这次尝试真正开始：宿主据此显示请求条。
             // --- 1. 翻译参数（每次尝试现拼：重试之间什么都不缓存）---
@@ -135,7 +140,7 @@ export async function ask(request: AskRequest, onEvent?: (event: Event) => unkno
             const toolCalls = await running.toolCalls
             // 正文 / 思考全文就是推送过的片段拼起来（AI SDK 的 text / reasoningText 也是这样拼的），宿主拿它逐字核对。
             return { text: parts.join(''), reasoning: thoughts.join(''), toolCalls, usage: await running.usage, messages: await running.responseMessages, output: call.output && !toolCalls.length ? await running.output : undefined, start, first, duration: Date.now() - start }
-        }, { ...request.retry, signal: request.signal, onRetry: info => emit({ type: 'request-error', attempt: info.attempt, error: failed(info.error), retry: { delay: info.delay, ...(Number.isFinite(info.maxTries) ? { maxTries: info.maxTries } : {}) } }) })
+        }, { ...read().retry, signal: read().signal, onRetry: info => emit({ type: 'request-error', attempt: info.attempt, error: failed(info.error), retry: { delay: info.delay, ...(Number.isFinite(info.maxTries) ? { maxTries: info.maxTries } : {}) } }) })
 
         // --- 4. 文字工具：从回复文字里读回调用，改写成和原生调用完全一样的形状（history 只有一种格式）---
         let text = result.text ?? ''

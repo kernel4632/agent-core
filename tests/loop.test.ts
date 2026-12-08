@@ -6,7 +6,7 @@
 import { describe, expect, test } from 'bun:test'
 import { APICallError } from 'ai'
 import { Agent } from '../index.ts'
-import type { Message } from '../index.ts'
+import type { Message, Tool } from '../index.ts'
 import { script, tools, tool, toolNames } from './helpers.ts'
 
 // history 里所有工具结果，按出现顺序。
@@ -70,6 +70,33 @@ describe('宿主改状态，下一轮生效', () => {
         const prompt = JSON.stringify(second.calls[0].prompt)
         expect(prompt).toContain('新提示')
         expect(prompt).toContain('宿主补充的一句')
+    })
+
+    test('重试边界也现拼配置：重试期间换模型、改 system、换工具表，下一笔重试就用新值；这一轮的注入不变', async () => {
+        const fail = () => { throw new APICallError({ message: '忙', url: 'http://x', requestBodyValues: {}, statusCode: 503, responseBody: '忙' }) }
+        const first = script([fail])
+        const second = script([{ text: '换过了' }])
+        const oldTool: Tool = { name: 'old_tool', description: '旧', parameters: { type: 'object', properties: {} }, run: () => 1 }
+        const newTool: Tool = { name: 'new_tool', description: '新', parameters: { type: 'object', properties: {} }, run: () => 2 }
+        const agent: Agent = Agent.create({ model: first.model, tools: [oldTool], stream: false, system: '旧提示', retry: { baseDelay: 0 }, loop: { idleRounds: 1 } })
+        const answer = await agent.send('hi', {
+            onEvent: event => {
+                if (event.type === 'before-ask') event.inject('注入的一句')
+                if (event.type === 'request-error' && event.retry) {                      // 退避期间宿主换掉模型、system、工具表
+                    agent.config = { ...agent.config, model: second.model, system: '新提示' }
+                    agent.tools = [newTool]
+                }
+            },
+        })
+        expect(answer.text).toBe('换过了')
+        expect(first.calls).toHaveLength(1)
+        expect(second.calls).toHaveLength(1)                                              // 第二笔重试发给了新模型
+        const before = JSON.stringify(first.calls[0].prompt), after = JSON.stringify(second.calls[0].prompt)
+        expect(before).toContain('旧提示')
+        expect(after).toContain('新提示')                                                  // system 重拼了
+        expect(toolNames(first.calls[0])).toEqual(['old_tool'])
+        expect(toolNames(second.calls[0])).toEqual(['new_tool'])                           // 工具表重拼了
+        expect(after).toContain('注入的一句')                                              // 这一轮的注入照旧带着
     })
 })
 

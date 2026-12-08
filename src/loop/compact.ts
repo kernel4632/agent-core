@@ -52,23 +52,26 @@ const slim = (m: import('ai').ModelMessage) => m.role !== 'tool' ? m : { ...m, c
 
 // 内置总结压缩：问模型写一段总结，返回一条 role:'compact' 消息和这次请求的用量。不写 history。
 async function summarize(state: State, callbacks: Callbacks, before: ReturnType<typeof build>, signal?: AbortSignal): Promise<{ messages: CompactOutput; usage: Usage }> {
-    const config = state.config
-    const system = ['你在压缩一段你自己参与过的工作记录。只输出总结内容本身。', before.system && `下面是这段工作的背景设定和此前的压缩记录，新总结必须保留其中仍然有效的事实：\n\n${before.system}`].filter(Boolean).join('\n\n')
-    const name = typeof config.model === 'string' ? config.model : (config.model as { modelId?: string }).modelId
     const relay = (event: Event) => {
         if (event.type === 'request-error' && !signal?.aborted) {
             const { message, ...error } = event.error
-            void record(state.history, { role: 'error', content: message, request: { ...error, model: name, protocol: config.protocol ?? 'chat', compact: true, ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
+            void record(state.history, { role: 'error', content: message, request: { ...error, model: typeof state.config.model === 'string' ? state.config.model : (state.config.model as { modelId?: string }).modelId, protocol: state.config.protocol ?? 'chat', compact: true, ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
         }
         return tell(callbacks.onEvent, { ...event, compact: true } as Event)
     }
-    const reply = await ask({
-        model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
-        cache: config.cache, provider: config.provider, stream: config.stream, includeUsage: config.includeUsage,
-        reasoning: config.reasoning,
-        system,
-        messages: [...before.messages.map(slim), { role: 'user', content: SUMMARY_PROMPT }],
-        retry: options(config), signal,
+    // 每次尝试（含重试）现拼连接配置和 system；压缩素材（before 的 messages + 总结指令）开始时定下，不再重拼。
+    const messages = [...before.messages.map(slim), { role: 'user' as const, content: SUMMARY_PROMPT }]
+    const reply = await ask(() => {
+        const config = state.config
+        const context = build(state, {}).system
+        const system = ['你在压缩一段你自己参与过的工作记录。只输出总结内容本身。', context && `下面是这段工作的背景设定和此前的压缩记录，新总结必须保留其中仍然有效的事实：\n\n${context}`].filter(Boolean).join('\n\n')
+        return {
+            model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
+            cache: config.cache, provider: config.provider, stream: config.stream, includeUsage: config.includeUsage,
+            reasoning: config.reasoning,
+            system, messages,
+            retry: options(config), signal,
+        }
     }, relay)
     const summary = typeof reply.text === 'string' ? reply.text.trim() : ''
     if (!summary) throw new Error('压缩失败：模型返回空总结')
