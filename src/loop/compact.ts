@@ -48,7 +48,8 @@ function textOf(messages: CompactOutput): string {
 }
 
 // 压缩素材：工具结果替换成占位，减少压缩请求的 token，让模型聚焦对话和推理过程。
-const slim = (m: import('ai').ModelMessage) => m.role !== 'tool' ? m : { ...m, content: (m.content as any[]).map(p => ({ ...p, output: '[工具结果已省略]' })) }
+// 占位也是合法的输出块 { type:'text', value }：裸字符串会让 chat 协议丢掉 content 字段、anthropic 协议直接抛错（#38）。
+const slim = (m: import('ai').ModelMessage) => m.role !== 'tool' ? m : { ...m, content: (m.content as any[]).map(p => ({ ...p, output: { type: 'text', value: '[工具结果已省略]' } })) }
 
 // 内置总结压缩：问模型写一段总结，返回一条 role:'compact' 消息和这次请求的用量。不写 history。
 async function summarize(state: State, callbacks: Callbacks, before: ReturnType<typeof build>, signal?: AbortSignal): Promise<{ messages: CompactOutput; usage: Usage }> {

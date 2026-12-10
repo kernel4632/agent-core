@@ -231,6 +231,48 @@ describe('压缩与估算', () => {
         expect(prompt).toContain('下一步')                                 // 本次输入落在总结之前，也始终保留
     })
 
+    test('压缩请求里的工具结果占位是合法输出块：chat 请求体里每条 tool 消息都有 content，anthropic 压缩不抛错（#38）', async () => {
+        const chatReply = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: '1', object: 'chat.completion.chunk', created: 0, model: 'm', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+        const anthropicEvent = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`
+        const replies: Record<string, () => Response> = {
+            chat: () => new Response(chatReply({ role: 'assistant', content: '总结' }) + chatReply({}, 'stop') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } }),
+            anthropic: () => new Response(
+                anthropicEvent('message_start', { message: { id: 'm1', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 0 } } })
+                + anthropicEvent('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+                + anthropicEvent('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '总结' } })
+                + anthropicEvent('content_block_stop', { index: 0 })
+                + anthropicEvent('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } })
+                + anthropicEvent('message_stop', {}), { headers: { 'content-type': 'text/event-stream' } }),
+        }
+        for (const protocol of ['chat', 'anthropic'] as const) {
+            const bodies: any[] = []
+            const server = Bun.serve({ port: 0, async fetch(request) { bodies.push(await request.json()); return replies[protocol]!() } })
+            try {
+                const history: Message[] = [
+                    { id: 'u1', role: 'user', content: '开始' },
+                    { id: 'a1', role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call_1', toolName: 't', input: {} }] },
+                    { id: 't1', role: 'tool', content: [{ type: 'tool-result', toolCallId: 'call_1', toolName: 't', output: { type: 'content', value: [{ type: 'text', text: '很长的工具输出'.repeat(50) }] } }] },
+                    { id: 'a2', role: 'assistant', content: [{ type: 'text', text: '好了' }] },
+                ]
+                const events: any[] = []
+                const agent = Agent.create({ model: 'm', baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'k', protocol, history, loop: { idleRounds: 1 }, maxContextTokens: 60, compactThreshold: 0.5 })
+                await agent.send('x', { onEvent: event => events.push(event) })
+                expect(events.filter(event => event.type === 'compact-end').map(event => event.reason), protocol).toEqual(['auto'])
+                const compact = bodies[0]                                                      // 第一次出站就是压缩请求
+                expect(JSON.stringify(compact), protocol).toContain('请把以上对话压缩成一段总结')
+                const toolMessages = protocol === 'chat' ? compact.messages.filter((m: any) => m.role === 'tool')
+                    : compact.messages.flatMap((m: any) => Array.isArray(m.content) ? m.content.filter((p: any) => p.type === 'tool_result') : [])
+                expect(toolMessages.length, protocol).toBe(1)
+                for (const message of toolMessages) {
+                    const content = message.content
+                    expect(content != null && (!Array.isArray(content) || content.length > 0), protocol).toBe(true)
+                    expect(JSON.stringify(content), protocol).toContain('[工具结果已省略]')
+                    expect(JSON.stringify(content), protocol).not.toContain('很长的工具输出')
+                }
+            } finally { server.stop(true) }
+        }
+    })
+
     test('压缩流式推送：compact-start 之后压缩请求的事件都带 compact: true，compact-end 给最终结果', async () => {
         const { model } = script([{ reasoning: '想想', text: '总结' }])
         const agent = Agent.create({ model, history: [{ id: 'u', role: 'user', content: '你好' }] })   // 默认流式
