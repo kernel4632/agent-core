@@ -6,6 +6,7 @@ history 的读写规则：只增不减，宿主手里的那个数组就是它，
     turns(state.history)                                               // 按用户回合切分，context/build 用
     unanswered(state.history)                                          // 还没有结果的工具调用，stop 时补"已取消"
     check(part)                                                  // 一个内容块能不能写进 history；tools/shape 校验工具输出也用它
+    contentOf(value)                                             // 工具返回里的媒体统一成 content 输出块；tools/shape 写入时、context/build 发送时共用
 
 history 的形状（issue #30 Q1）：AI SDK 标准消息 + id，外加两种自定义 role：
 - 'compact'：压缩总结，build 把最新一条折进 system；
@@ -95,6 +96,27 @@ export function check(part: unknown): string | null {
     if (data.type === 'data') return valid(data.data) ? null : "file 块的 { type:'data' } 需要字符串或二进制 data"
     if (data.type === 'url') return data.url instanceof URL || typeof data.url === 'string' ? null : "file 块的 { type:'url' } 需要 url"
     return null                                                          // reference / text 等其它标签交给 AI SDK 自己认。
+}
+
+/*
+contentOf：把"装着媒体的值"整理成一个 content 输出块，没有媒体返回 null。同一份媒体在 history 里只有这一种存法。
+认得三种形状：单个媒体块、[文字 / 媒体…] 数组、MCP 风格的 { content: [文字 / 媒体…] }；
+媒体块指 image / audio / video / file 带载荷（data，旧写法的 image / audio / video 字段也行），统一成 v7 file：
+mimeType 改叫 mediaType，没写类型就用块自己的类型（"image"，AI SDK 认顶层类型），裸载荷补 { type:'data' } 标签。
+有一项认不得（比如 MCP 的 resource）就整个不动，让调用方按原样处理。
+tools/shape 写入时用它，context/build 发送前对旧的 json 形状历史也用它，所以"没开的媒体换占位"对任何存法都管得住。
+*/
+export function contentOf(value: unknown): { type: 'content'; value: Record<string, any>[] } | null {
+    const items = Array.isArray(value) ? value : Array.isArray((value as any)?.content) ? (value as any).content : [value]
+    const parts = items.map((item: any) => {
+        if (item?.type === 'text' && typeof item.text === 'string') return { type: 'text', text: item.text }
+        const data = item?.data ?? item?.[item?.type]                      // 旧写法的载荷在以类型命名的字段里（image: …）。
+        if (!['image', 'audio', 'video', 'file'].includes(item?.type) || data === undefined) return null
+        const tagged = data && typeof data === 'object' && 'type' in data && !(data instanceof URL)
+        const mediaType = item.mediaType ?? item.mimeType ?? (item.type === 'file' ? 'application/octet-stream' : item.type)
+        return { type: 'file', mediaType, ...(item.filename ? { filename: item.filename } : {}), data: tagged ? data : { type: 'data', data } }
+    })
+    return parts.length && parts.every((part: unknown) => part) && parts.some((part: any) => part.type === 'file') ? { type: 'content', value: parts } : null
 }
 
 /*

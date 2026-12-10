@@ -16,7 +16,7 @@ build：每一轮从当前状态现拼一次上下文，不缓存任何东西；
 5. 只发模型认得的消息：去掉 id、请求记录 request、role:'error'、旧的 compact；system / 不认识的 role / 没有 content 的消息跳过并发 warning 事件提醒一次；
    工具结果按 toolCallId 紧跟在发起它的 assistant 后面（宿主乱序拼接、按 id 恢复的历史也能发），没配对的调用 / 结果去掉；
    思考块按 config.reasoning 处理：'strip'（默认）摘掉，'send' 原样发回；
-6. 内容块（用户消息和工具结果里的都算）统一成 AI SDK v7 的形状：旧 image / audio / video / file-data / file-url 转成 file，
+6. 内容块（用户消息和工具结果里的都算，工具结果不管存成 content / json / 裸媒体块）统一成 AI SDK v7 的形状：旧 image / audio / video / file-data / file-url 转成 file，
    字符串网址 / data URL 包成 URL 对象（history 存成 JSON 再读回来，URL 就成了字符串），裸数据补上 { type:'data' } 标签；
    config.media 没开的类型换成一句占位文字——不报错、不丢消息、不改 history；
 7. 估算 token（system + messages + 工具描述），over = tokens ≥ maxContextTokens × compactThreshold。
@@ -35,7 +35,7 @@ build：每一轮从当前状态现拼一次上下文，不缓存任何东西；
 
 import type { JSONSchema7, ModelMessage } from 'ai'
 import type { Callbacks, Message, RatioSource, State } from '../types.ts'
-import { turns } from '../history.ts'
+import { contentOf, turns } from '../history.ts'
 import { current, estimate } from '../utils/tokens.ts'
 import { tell } from '../utils/errors.ts'
 
@@ -127,7 +127,7 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
             : part.data && typeof part.data === 'object' && 'type' in part.data && !(part.data instanceof URL) ? [part.data.type === 'url' ? part.data.url : part.data.type === 'data' ? part.data.data : part.data] // 已带标签：取出里面的值重新包（字符串网址要变回 URL 对象）。
             : [part.data ?? part.url]
         if (!raw) return part                                                       // 文字、调用、结果等不是媒体，原样。
-        const mediaType = String(part.mediaType ?? raw[1] ?? 'application/octet-stream')
+        const mediaType = String(part.mediaType ?? raw[1] ?? 'application/octet-stream').toLowerCase() // 媒体类型不分大小写。
         const kind = (['image', 'audio', 'video'] as const).find(one => part.type === one || mediaType === one || mediaType.startsWith(`${one}/`)) ?? 'file'
         if (!media[kind]) return { type: 'text', text: `[${LABEL[kind]}${part.filename ? ` ${part.filename}` : ''}（${mediaType}）未发送：当前模型未开启${LABEL[kind]}输入]` }
         const value = raw[0]
@@ -136,6 +136,13 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
         if (!url && typeof value === 'string' && /^(https?:|data:)/i.test(value)) { try { url = new URL(value) } catch { url = null } }
         const { image: _i, audio: _a, video: _v, url: _u, data: _d, ...rest } = part
         return { ...rest, type: 'file', mediaType, data: url ? { type: 'url', url } : { type: 'data', data: value } }
+    }
+
+    // 一个工具结果发出去长什么样：输出统一成 content 块（旧历史里 json 形状、裸媒体块的存法也认，history 不改），里面每个块都过 prepare。
+    const answer = (part: Record<string, any>) => {
+        const output = part.output
+        const blocks = output?.type === 'content' && Array.isArray(output.value) ? output : contentOf(output?.type === 'json' ? output.value : output)
+        return blocks ? { ...part, output: { ...blocks, value: blocks.value.map(prepare) } } : part
     }
 
     // --- 5：只发模型认得的消息；工具结果按 toolCallId 跟在它的调用后面 ---
@@ -150,15 +157,15 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
         if (role !== 'user' && role !== 'assistant') { warn(`role:${message.id}`, `history 里的消息 ${message.id} 的 role 是 ${JSON.stringify(role)}，已跳过：只有 user / assistant / tool 会发给模型${role === 'system' ? '（系统提示请写在 config.system）' : ''}`); continue }
         if (message.content == null) { warn(`empty:${message.id}`, `history 里的消息 ${message.id} 没有 content，已跳过`); continue }
         const { id: _id, request: _request, ...rest } = message as Message & { id: string; request?: unknown } // 去掉 id 和请求记录，其余字段原样（providerOptions 等）。
-        if (!Array.isArray(rest.content)) { messages.push(rest as ModelMessage); continue }
-        const content = (rest.content as Record<string, any>[]).flatMap(part => {
+        if (typeof rest.content !== 'object') { messages.push(rest as ModelMessage); continue } // 字符串：没有媒体，原样。
+        const content = (Array.isArray(rest.content) ? rest.content as Record<string, any>[] : [rest.content as Record<string, any>]).flatMap(part => { // 单个块的 content 也当数组处理。
             if (part.type === 'reasoning' && config.reasoning !== 'send') return []  // 思考默认不回传：多数接口不收、还占预算；要求回传的供应商设 'send'。
             if (part.type === 'tool-call' && !results.has(part.toolCallId)) return [] // 没有结果的调用：发出去必然 400。
             return [prepare(part)]
         })
         if (content.length) messages.push({ ...rest, content } as ModelMessage)    // 被摘空的消息整条丢掉。
         const answers = content.filter(part => part.type === 'tool-call').map(part => results.get(part.toolCallId)!)
-        if (answers.length) messages.push({ role: 'tool', content: answers.map(part => part.output?.type === 'content' && Array.isArray(part.output.value) ? { ...part, output: { ...part.output, value: part.output.value.map(prepare) } } : part) } as ModelMessage)
+        if (answers.length) messages.push({ role: 'tool', content: answers.map(answer) } as ModelMessage)
     }
     // 一条都不剩（例如总结前的现场全被挑掉、总结后还没有新消息）：补一条兜底文字，模型拒收空消息列表。
     if (!messages.length) messages.push({ role: 'user', content: [{ type: 'text', text: '（上下文已压缩，请继续）' }] })

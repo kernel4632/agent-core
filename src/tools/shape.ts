@@ -21,7 +21,7 @@ verify：工具对象的契约校验。两者都是"工具对象长什么样"的
 */
 
 import type { Tool } from '../types.ts'
-import { PARTS, check } from '../history.ts'
+import { PARTS, check, contentOf } from '../history.ts'
 
 // AI SDK 认得的输出块类型：工具直接返回成形的块时，认出来才不会再给它套一层 json。
 const BLOCK = new Set(['text', 'json', 'content', 'error-text', 'error-json', 'execution-denied'])
@@ -41,10 +41,12 @@ export async function shape(
     const wrapper = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : null
     const stop = wrapper?.stop === true                                   // { stop: true } 或 { output, stop: true }
     const inner = wrapper && 'output' in wrapper ? wrapper.output : stop ? undefined : value // 只有 stop 标记、没有 output 时当空返回。
+    const media = contentOf(inner)
     let output: any
     try {
         output = options.toModelOutput ? await options.toModelOutput({ output: inner, input: options.input, toolCallId: options.toolCallId ?? '' })
             : inner && typeof inner === 'object' && BLOCK.has((inner as any).type) ? inner          // 工具自己给了成形的块（图片、多模态结果走这条路）。
+            : media ? media                                                                        // 裸媒体块、MCP 风格的图片结果：统一成 content 块，开关才管得住。
             : inner instanceof Error ? { type: 'error-text', value: inner.message || String(inner) }
             : inner === undefined || inner === null || inner === '' ? { type: 'text', value: '工具执行成功，但没有输出' }
             : typeof inner === 'string' ? { type: 'text', value: inner }
