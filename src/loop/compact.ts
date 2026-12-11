@@ -52,7 +52,7 @@ function textOf(messages: CompactOutput): string {
 const slim = (m: import('ai').ModelMessage) => m.role !== 'tool' ? m : { ...m, content: (m.content as any[]).map(p => ({ ...p, output: { type: 'text', value: '[工具结果已省略]' } })) }
 
 // 内置总结压缩：问模型写一段总结，返回一条 role:'compact' 消息和这次请求的用量。不写 history。
-async function summarize(state: State, callbacks: Callbacks, before: ReturnType<typeof build>, signal?: AbortSignal): Promise<{ messages: CompactOutput; usage: Usage }> {
+async function summarize(state: State, callbacks: Callbacks, signal?: AbortSignal): Promise<{ messages: CompactOutput; usage: Usage }> {
     const relay = (event: Event) => {
         if (event.type === 'request-error' && !signal?.aborted) {
             const { message, ...error } = event.error
@@ -60,12 +60,11 @@ async function summarize(state: State, callbacks: Callbacks, before: ReturnType<
         }
         return tell(callbacks.onEvent, { ...event, compact: true } as Event)
     }
-    // 每次尝试（含重试）现拼连接配置和 system；压缩素材（before 的 messages + 总结指令）开始时定下，不再重拼。
-    const messages = [...before.messages.map(slim), { role: 'user' as const, content: SUMMARY_PROMPT }]
     const reply = await ask(() => {
         const config = state.config
-        const context = build(state, {}).system
-        const system = ['你在压缩一段你自己参与过的工作记录。只输出总结内容本身。', context && `下面是这段工作的背景设定和此前的压缩记录，新总结必须保留其中仍然有效的事实：\n\n${context}`].filter(Boolean).join('\n\n')
+        const live = build(state, {})                                           // 每次尝试（含重试）整份现拼：配置、system、素材都读此刻的状态，媒体开关跟着最新配置走。
+        const messages = [...live.messages.map(slim), { role: 'user' as const, content: SUMMARY_PROMPT }]
+        const system = ['你在压缩一段你自己参与过的工作记录。只输出总结内容本身。', live.system && `下面是这段工作的背景设定和此前的压缩记录，新总结必须保留其中仍然有效的事实：\n\n${live.system}`].filter(Boolean).join('\n\n')
         return {
             model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
             cache: config.cache, provider: config.provider, stream: config.stream, includeUsage: config.includeUsage,
@@ -89,7 +88,7 @@ export async function compact(state: State, callbacks: Callbacks = {}, reason: C
     const before = build(state, {}, callbacks.onEvent)
     void tell(callbacks.onEvent, { type: 'compact-start', reason })
     const custom = typeof state.config.compact === 'function' ? await state.config.compact(state.history, { signal }) : undefined
-    const produced = custom !== undefined ? { messages: Array.isArray(custom) ? custom : [], usage: empty() } : await summarize(state, callbacks, before, signal)
+    const produced = custom !== undefined ? { messages: Array.isArray(custom) ? custom : [], usage: empty() } : await summarize(state, callbacks, signal)
     const summary = textOf(produced.messages)
     if (!summary) throw new Error('压缩失败：没有产出总结')
     for (const message of produced.messages) await record(state.history, message as any, callbacks.onEvent)

@@ -7,7 +7,7 @@ Agent：唯一的状态持有者。宿主能直接读写的状态都是实例上
     const agent = Agent.create({ model: 'gpt-4o', baseURL, apiKey, system: '你是一个助手。', tools: [weather, ...await Agent.Tool.load(['/plugins/a/'])] })
     const { reason, text, usage, output } = await agent.send('帮我做件事', { onEvent: e => render(e) })
     agent.tools = agent.tools.filter(tool => tool.name !== 'weather')     // 关掉一个工具：下一次请求就没有它
-    agent.config = { ...agent.config, model: 'claude-sonnet-4' }          // 中途换模型：下一轮生效
+    agent.config = { ...agent.config, model: 'claude-sonnet-4' }          // 中途换模型：下一笔请求（含重试）生效
     const { stopped } = await agent.stop()                                 // 立即停下：循环收尾、history 补完后才返回
     await agent.compact()                                                 // 宿主点"压缩"：强制压缩一次
     const reply = await Agent.LLM.ask({ model, baseURL, apiKey, messages })  // 不建实例也能直接问模型

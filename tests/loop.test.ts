@@ -98,6 +98,42 @@ describe('宿主改状态，下一轮生效', () => {
         expect(toolNames(second.calls[0])).toEqual(['new_tool'])                           // 工具表重拼了
         expect(after).toContain('注入的一句')                                              // 这一轮的注入照旧带着
     })
+
+    // 带一张图的工具结果（内存里原样的 v7 content 形状，没有任何 JSON 往返）。
+    const BASE64 = 'R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs='.repeat(10)
+    const withImage = (): Message[] => [
+        { id: 'u', role: 'user', content: '看图' },
+        { id: 'a', role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 't', input: {} }] },
+        { id: 't', role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 't', output: { type: 'content', value: [{ type: 'text', text: 'view_image' }, { type: 'file', mediaType: 'image/gif', data: { type: 'data', data: BASE64 } }] } }] },
+    ]
+    const fail = () => { throw new APICallError({ message: '忙', url: 'http://x', requestBodyValues: {}, statusCode: 503, responseBody: '忙' }) }
+
+    test('一轮里换到不收图的模型（重试之间）：消息按新配置重拼，图换成占位，base64 不出站（#39）', async () => {
+        const first = script([fail], 'gemini'), second = script([{ text: '好' }], 'glm')
+        const agent: Agent = Agent.create({ model: first.model, stream: false, media: { image: true }, retry: { baseDelay: 0 }, loop: { idleRounds: 1 }, history: withImage() })
+        await agent.send('继续', { onEvent: event => { if (event.type === 'request-error' && event.retry) agent.config = { ...agent.config, model: second.model, media: { image: false } } } })
+        expect(JSON.stringify(first.calls[0].prompt)).toContain(BASE64)                   // 对照：旧模型开着图，原件照发
+        const sent = JSON.stringify(second.calls[0].prompt)
+        expect(sent).not.toContain(BASE64)
+        expect(sent).toContain('未发送：当前模型未开启图片输入')
+    })
+
+    test('before-ask 里换模型和媒体开关：这一笔请求也按新配置拼（#39）', async () => {
+        const first = script([{ text: '旧' }], 'gemini'), second = script([{ text: '好' }], 'glm')
+        const agent: Agent = Agent.create({ model: first.model, stream: false, media: { image: true }, loop: { idleRounds: 1 }, history: withImage() })
+        await agent.send('继续', { onEvent: event => { if (event.type === 'before-ask') agent.config = { ...agent.config, model: second.model, media: { image: false } } } })
+        expect(first.calls).toHaveLength(0)
+        expect(JSON.stringify(second.calls[0].prompt)).not.toContain(BASE64)
+    })
+
+    test('压缩请求重试之间换到不收图的模型：压缩素材（用户消息里的图）也按新配置重拼（#39）', async () => {
+        const first = script([fail], 'gemini'), second = script([{ text: '总结' }], 'glm')
+        const history: Message[] = [{ id: 'u', role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'file', mediaType: 'image/gif', data: { type: 'data', data: BASE64 } }] }, { id: 'a', role: 'assistant', content: '看到了' }]
+        const agent: Agent = Agent.create({ model: first.model, stream: false, media: { image: true }, retry: { baseDelay: 0 }, history })
+        await agent.compact({ onEvent: event => { if (event.type === 'request-error' && event.retry) agent.config = { ...agent.config, model: second.model, media: { image: false } } } })
+        expect(JSON.stringify(first.calls[0].prompt)).toContain(BASE64)
+        expect(JSON.stringify(second.calls[0].prompt)).not.toContain(BASE64)
+    })
 })
 
 describe('工具执行', () => {

@@ -53,7 +53,7 @@ function add(total: Usage, usage: Usage): void {
 /*
 run：按文件头的八步跑完一次 send，返回最终结果。
 
-- 每一笔请求（含每次重试）前都从 state 现读 config / tools，宿主运行中改它们，下一笔就生效；
+- 每一笔请求（含每次重试）前都从 state 现读 config / tools / history 整份重拼（含 messages，媒体开关等也一起跟上），宿主运行中改它们，下一笔就生效；
 - 宿主回调一律经 utils/errors.tell 调用：回调抛错或返回被拒绝的 Promise 都不影响循环；message / tool-run / step / tool-call / before-ask 会等它跑完；
 - 返回的 text 是最后一次模型回复的正文，steps 是这次 run 问了模型几轮，usage 是全部请求（含压缩请求）的合计，output 是结构化输出（config.output 有值时）；和回调里实时给出的内容一致；
 - 连续不调工具的计数 idle、提醒文字、用量合计都是这次调用的局部变量，不进 state。
@@ -102,7 +102,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 }
                 return emit(event)
             }
-            let reply: Reply, pending = reminder
+            let reply: Reply, sent!: AskRequest, pending = reminder   // sent：最近一次实际发出的请求，校准用它
             reminder = ''
             for (let attempt = 0; ; attempt += 1) {
                 const extras: ModelMessage[] = []
@@ -125,25 +125,25 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 }
                 if (signal.aborted) throw cancelled()
                 const prompt = texts.join('\n\n')
-                // requireUserEnd 端点（Gemini 及部分中转站）拒收 assistant 收尾的对话：没有提醒、没有注入、末尾是 assistant 时补无工具调用提醒，与提醒同一待遇，不写进 history。
-                const trailing = !prompt && !extras.length && state.config.requireUserEnd && built.messages.at(-1)?.role === 'assistant'
-                const messages: ModelMessage[] = [...built.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : []), ...(trailing ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: state.config.loop?.idleReminder ?? DEFAULT_IDLE_REMINDER }] }] : [])]
-                // 每次尝试（含 ask 内部重试）现拼配置、system、工具表：读宿主此刻的 agent.config / agent.tools；这一轮的 messages（历史 + 提醒 + before-ask 注入）已定，不再重拼。
+                // 每一笔请求（含重试）整份现拼：config、system、工具表、messages 都读此刻的状态，媒体开关等跟着最新配置走；只有这一轮的提醒和 before-ask 注入是定下来的。
                 const assemble = (): AskRequest => {
                     const config = state.config
                     readTools()
-                    const system = build(state, schemas, callbacks.onEvent).system
-                    return {
+                    const live = build(state, schemas, callbacks.onEvent)
+                    // requireUserEnd 端点（Gemini 及部分中转站）拒收 assistant 收尾的对话：没有提醒、没有注入、末尾是 assistant 时补无工具调用提醒，与提醒同一待遇，不写进 history。
+                    const trailing = !prompt && !extras.length && config.requireUserEnd && live.messages.at(-1)?.role === 'assistant'
+                    const messages: ModelMessage[] = [...live.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : []), ...(trailing ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: config.loop?.idleReminder ?? DEFAULT_IDLE_REMINDER }] }] : [])]
+                    return sent = {
                         model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
                         cache: config.cache, provider: config.provider, maxTokens: config.maxTokens, stream: config.stream, includeUsage: config.includeUsage,
                         output: config.output, textTools: config.textTools, reasoning: config.reasoning,
-                        system, messages, tools: Object.keys(schemas).length ? schemas : undefined,
+                        system: live.system, messages, tools: Object.keys(schemas).length ? schemas : undefined,
                         retry: options(config), signal,
                     }
                 }
                 try {
                     reply = await ask(assemble, relay)
-                    calibrate(state.ratios, reply.request.model, { system: built.system, messages, tools: schemas }, reply.usage.inputTokens) // 和 build 估算用同一份内容，校准才对得上。
+                    calibrate(state.ratios, reply.request.model, { system: sent.system, messages: sent.messages, tools: schemas }, reply.usage.inputTokens) // 用最近一次真正发出的内容，校准才对得上。
                     break
                 } catch (error) {
                     if (signal.aborted) throw cancelled()

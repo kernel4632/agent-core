@@ -369,7 +369,7 @@ flowchart TD
 |------|------|
 | `history` | 消息数组（AI SDK 标准消息 + `id`，`assistant` / `compact` 另带请求记录 `request`，外加 `compact` 总结和 `error` 记录——模型请求出错时 loop 写的，或宿主自己写的）。宿主可直接读写；`error` 永远不发给模型，`request` 发送时去掉 |
 | `tools` | 工具对象数组，增删或整份替换下一轮生效 |
-| `config` | 活配置，下一轮生效 |
+| `config` | 活配置，下一笔请求（含重试）生效，包括 `model` 和 `media` |
 | `contextRatio` | 冷启动的"每字符 token"估算比例；学到真实值之前用它 |
 | `ratios` | 按模型名学到的比例 `{ 模型名: 比例 }`，宿主可持久化后下次传回 |
 

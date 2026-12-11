@@ -1,5 +1,5 @@
 /*
-build：每一轮从当前状态现拼一次上下文，不缓存任何东西；宿主对 history / config 的修改下一轮立即生效。
+build：每一笔请求（含重试）都从当前状态现拼一次上下文，不缓存任何东西；宿主对 history / config 的修改下一笔立即生效。
 
 调用示例（在 loop/run 里）：
     const built = build(state, tools, callbacks.onEvent)
