@@ -271,6 +271,20 @@ describe('utils', () => {
         expect(current(ratios, 'gpt', 0.4)).toEqual({ ratio: ratios.gpt!, source: 'usage' })
     })
 
+    test('校准：被污染的比例不会死锁，单次尖峰只拉动 30%', () => {
+        const payload = 'x'.repeat(1000)                                             // 1000 个字符，真实用量 = 字符数 × 真实比例
+        const poisoned: Record<string, number> = { gpt: 2 }                         // 旧版 3 倍离群丢弃会让它永远停在 2
+        let last = 2
+        for (let i = 0; i < 12; i += 1) {
+            const next = calibrate(poisoned, 'gpt', payload, 450)                   // 真实比例 0.45
+            expect(next).toBeLessThan(last)                                         // 每次都在往真实值靠，不再原地不动
+            last = next
+        }
+        expect(last).toBeLessThan(0.5)
+        const spike: Record<string, number> = { gpt: 0.45 }
+        expect(calibrate(spike, 'gpt', payload, 5000)).toBeCloseTo(0.45 * 0.7 + 2 * 0.3, 5) // 夹到 2 的尖峰：只拉到 0.915，不是 2
+    })
+
     test('classify 按证据分类', () => {
         expect(classify({ statusCode: 429 })).toBe('limit')
         expect(classify({ statusCode: 400, message: 'maximum context length is 8192' })).toBe('overflow')

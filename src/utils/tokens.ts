@@ -84,19 +84,17 @@ calibrate：用一次真实 usage 修正这个模型的比例，原地写进 rat
 
 - real（真实输入 token）先扣掉媒体固定估值，剩下的除以字符数得到样本比例，夹在 [0.1, 2]；
 - 内容太短（< 200 字符）、样本无效、几乎全是媒体时不采信；
-- 已有学到的值时，与新样本相差 3 倍以上的当离群值丢掉（只和学到的值比，不和冷启动值比）；
-- 平滑更新：新值 = 旧值 × 0.7 + 样本 × 0.3；第一次直接采用样本。
+- 平滑更新：新值 = 旧值 × 0.7 + 样本 × 0.3；第一次直接采用样本。不丢离群值：单次异常只能拉动 30%，被污染的旧值也能被后续真实样本拉回来。
 返回更新后的比例（没采信就返回原值），方便调用方顺手发诊断。
 */
 export function calibrate(ratios: Record<string, number>, model: ModelInput, payload: unknown, real: Usage['inputTokens']): number {
     const key = identify(model)
-    const old = ratios[key]                                              // 只和"学到的值"比：冷启动值是宿主的猜测，不能当离群判据。
+    const old = ratios[key]                                              // 只看学到的值：冷启动值是宿主的猜测，不参与平滑。
     if (!key || !Number.isFinite(real) || real <= 0) return old ?? DEFAULT_RATIO // 上游没回 usage：学不到。
     const { chars, media } = measure(payload)
     const text = real - media * MEDIA_TOKENS                             // 先扣掉媒体的固定估值，剩下才归给文字。
     if (text <= 0 || chars < MIN_CHARS) return old ?? DEFAULT_RATIO      // 几乎全是媒体、或内容太短：样本不可靠。
     const sample = clamp(text / chars)
-    if (old !== undefined && (sample > old * 3 || sample < old / 3)) return old // 离群值丢掉，别让一次异常用量带偏。
     ratios[key] = old === undefined ? sample : old * (1 - SMOOTH) + sample * SMOOTH
     return ratios[key]!
 }
