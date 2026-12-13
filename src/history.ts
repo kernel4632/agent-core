@@ -3,7 +3,7 @@ history 的读写规则：只增不减，宿主手里的那个数组就是它，
 
 调用示例：
     append(state.history, { role: 'user', content: '帮我写个爬虫' })   // 补 id、校验后 push，返回带 id 的那条
-    turns(state.history)                                               // 按用户回合切分，context/build 用
+    turns(state.history)                                               // 按轮切分，context/build 用
     unanswered(state.history)                                          // 还没有结果的工具调用，stop 时补"已取消"
     check(part)                                                  // 一个内容块能不能写进 history；tools/shape 校验工具输出也用它
     contentOf(value)                                             // 工具返回里的媒体统一成 content 输出块；tools/shape 写入时、context/build 发送时共用
@@ -120,17 +120,20 @@ export function contentOf(value: unknown): { type: 'content'; value: Record<stri
 }
 
 /*
-turns：按"用户回合"切分 history，返回二维数组，每一段以一条 user 消息开头。
+turns：按"轮"切分 history，返回二维数组。
 
-- 开头如果不是 user（比如宿主恢复的旧 history 以 assistant 开头），这几条自成第 0 段；
-- compact / error 消息留在它出现位置所属的那一段里，由 build 决定怎么用；
-- 只读，不改原数组。context/build 按回合挑选开场 head 轮、总结前 beforeSummary 轮时用它。
+- 一条 user 单独一轮；
+- 一次 assistant 回复，连同它后面直到下一条 user 或 assistant 之前的工具结果，算一轮。
+  一次 assistant 可以调用多个工具，结果可能是多条 tool，也可能一条 tool 里有多个结果，都留在这一轮里，切开不会拆散调用和结果；
+- 开头若是落单的 tool / compact / error，这几条自成第一轮；
+- compact / error 留在它出现位置所属的那一轮里，由 build 决定怎么用；
+- 只读，不改原数组。context/build 按轮挑选开场 head 轮、总结前 beforeSummary 轮时用它。
 */
 export function turns(history: Message[]): Message[][] {
     const result: Message[][] = []
     for (const message of history) {
-        // 每条 user 消息开一个新回合；开头不是 user 时先建第 0 段收容它们。
-        if (message.role === 'user' || !result.length) result.push([message])
+        // user 自己一轮；assistant 开一轮，后面的工具结果跟进来。
+        if (message.role === 'user' || message.role === 'assistant' || !result.length) result.push([message])
         else result.at(-1)!.push(message)
     }
     return result

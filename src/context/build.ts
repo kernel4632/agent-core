@@ -7,12 +7,11 @@ build：每一笔请求（含重试）都从当前状态现拼一次上下文，
 
 拼法（issue #30 第 8、9 条与 Q1、Q7）：
 1. 找到 history 里最新一条 role:'compact'；没有就直接用全部原文，跳到第 4 步；
-2. 按用户回合（history.turns）挑出：开场 head 轮、总结之前最近的 beforeSummary 轮；
+2. 按轮（history.turns）挑出：开场 head 轮、总结之前最近的 beforeSummary 轮；
    这两段合计不超过 budget × maxContextTokens（只约束这两段），超出时先丢最早的一轮；
-   进行中的那一轮（总结之前最后一个用户回合）没能整轮留下时：用户那句话无论如何保留，
-   再按"步"（一次模型回复连同它的工具结果）从后往前补回装得下的最近几步——见下面"为什么留最近几步"；
+   一轮是一条 user，或一次 assistant 连同它的全部工具结果。整轮保留或整轮丢掉；
 3. system = config.system + 最新总结（折进 system，不作为单独消息——实测单独的 user 总结成功率从 6/6 掉到 1/6）；
-4. 顺序：开场 head 轮 → 总结之前最近 beforeSummary 轮（或进行中那一轮的最近几步）→ 总结之后的全部原文；
+4. 顺序：开场 head 轮 → 总结之前最近 beforeSummary 轮 → 总结之后的全部原文。开场和后面之间省略了内容时，中间插入上下文标记；没留开场且第一条不是 user 时，标记放在最前面；
 5. 只发模型认得的消息：去掉 id、请求记录 request、role:'error'、旧的 compact；system / 不认识的 role / 没有 content 的消息跳过并发 warning 事件提醒一次；
    工具结果按 toolCallId 紧跟在发起它的 assistant 后面（宿主乱序拼接、按 id 恢复的历史也能发），没配对的调用 / 结果去掉；
    思考块按 config.reasoning 处理：'strip'（默认）摘掉，'send' 原样发回；
@@ -21,11 +20,9 @@ build：每一笔请求（含重试）都从当前状态现拼一次上下文，
    config.media 没开的类型换成一句占位文字——不报错、不丢消息、不改 history；
 7. 估算 token（system + messages + 工具描述），over = tokens ≥ maxContextTokens × compactThreshold。
 
-为什么留最近几步（第 2 步）：压缩的目的是让模型在预算内"接着把手上的事做完"。总结负责过去（目标、结论、已确认的事实），
-但它写不下"刚刚那一步看到了什么"——刚读到的文件内容、刚报的错，下一步正要用。整轮放不下就整轮丢掉，
-模型只剩一句任务和一段总结，常常从头再来。所以进行中的那一轮按步从后往前留，越近越优先；更老的步和更早的轮由总结覆盖。
-它不受 beforeSummary（"过去的轮次留几轮"）约束，只受 budget 约束：budget 设成 0 就只留那一句任务。
-上一次压缩之前的步已经被总结过两次，不再回头捡。
+为什么按轮（第 2 步）：按 user 切时，开头一句 user 之后的 assistant / tool 长链会算成同一轮，压缩后几乎降不下来。
+一轮改成一条 user，或一次 assistant 连同它调用的全部工具结果，所以长链能按最近几轮留下，也不会把一次回复的多个工具结果拆开。
+上一次压缩之前的原文已经被总结两次，最近几轮不回头捡；开场 head 轮仍从会话最前面取。
 
 为什么媒体用占位而不是报错 / 丢掉（第 6 步）：history 是完整的事实记录，宿主随时可能换一个支持图片的模型，原件必须原样留着；
 报错会让这条已写进 history 的消息之后每一轮都报错、对话卡死；悄悄丢掉则模型不知道用户发过图，会答非所问。
@@ -87,31 +84,21 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
     if (at >= 0) {
         summary = (history[at] as { content: string }).content
         const before = turns(history.slice(0, at))                                  // 最新总结已经覆盖的范围，只在这里面挑。
-        const covered = before.findLastIndex(turn => turn.some(message => message.role === 'compact')) // 上一条总结所在回合：更老的原文已被总结两次。
-        const head = before.filter(turn => turn[0]!.role === 'user').slice(0, keep.head)              // 开场 head 个用户回合。
-        const pool = before.slice(covered + 1).filter(turn => turn[0]!.role === 'user' && !head.includes(turn)) // 上一条总结之后、没被开场选走的用户回合。
-        const recent = keep.beforeSummary > 0 ? pool.slice(-keep.beforeSummary) : []   // 总结前最近 beforeSummary 个（0 = 一个不留）。
-        // 两段按时间顺序排好，合计超过 budget × 预算时从最早的一轮开始丢。预算无限（Infinity）时不丢。
+        const covered = before.findLastIndex(turn => turn.some(message => message.role === 'compact')) // 上一条总结所在轮：更老的原文已被总结两次。
+        const head = before.slice(0, keep.head)                                     // 开场 head 轮。开场在会话最前面，之后的压缩也从这里取。
+        const pool = before.slice(covered + 1).filter(turn => !head.includes(turn))  // 上一条总结之后、没被开场选走的轮。
+        const recent = keep.beforeSummary > 0 ? pool.slice(-keep.beforeSummary) : [] // 总结前最近 beforeSummary 轮（0 = 一个不留）。
+        // 两段按时间顺序排好，合计超过 budget × 预算时从最早的一轮开始丢。预算无限（Infinity）时不丢。整轮丢，不拆开 assistant 和它的工具结果。
         const kept = before.filter(turn => head.includes(turn) || recent.includes(turn))
         const room = Number.isFinite(budget) ? keep.budget * budget : Infinity
         let used = kept.reduce((total, turn) => total + estimate(turn, ratio).tokens, 0)
         while (kept.length && used > room) used -= estimate(kept.shift()!, ratio).tokens
-        // 进行中的那一轮没整轮留下：用户那句话必留，再从后往前补装得下的最近几步（遇到上一次压缩就停）。
-        const last = before.filter(turn => turn[0]!.role === 'user').at(-1)
-        if (last && !kept.includes(last)) {
-            const steps: Message[][] = []                                           // 一步 = 一次模型回复 + 它后面的工具结果等。
-            for (const message of last.slice(1)) message.role === 'assistant' || !steps.length ? steps.push([message]) : steps.at(-1)!.push(message)
-            const tail: Message[] = []
-            used += estimate(last[0], ratio).tokens
-            for (const step of steps.reverse()) {
-                const size = estimate(step, ratio).tokens
-                if (step.some(message => message.role === 'compact') || used + size > room) break
-                used += size
-                tail.unshift(...step)
-            }
-            kept.push([last[0]!, ...tail])
-        }
-        selected = [...kept.flat(), ...history.slice(at + 1)]                       // 开场 → 最近现场 → 总结之后的全部原文。
+        const opening = kept.filter(turn => head.includes(turn))                     // 预算裁过之后，真正还留着的开场。
+        const later = kept.filter(turn => !head.includes(turn))
+        const gap = opening.length > 0 && before.slice(before.indexOf(opening.at(-1)!) + 1, later.length ? before.indexOf(later[0]!) : before.length).some(turn => !kept.includes(turn))
+        const mark = { id: 'mark', role: 'user', content: '【上下文标记，不是用户的新要求】此处之前若有省略的经过，以系统说明里的压缩记录为准。以下是保留的原文。' } as Message
+        selected = [...opening.flat(), ...(gap ? [mark] : []), ...later.flat(), ...history.slice(at + 1)] // 开场 → 省略标记 → 最近现场 → 总结之后的全部原文。
+        if (!opening.length) selected.unshift(mark)                                 // 没留开场：先放上标记，发出去的第一条若已是 user 再拿掉。
     }
 
     // --- 3：system = 主提示词 + 最新总结（折进 system 的身份说明，实测比当成 user 消息可靠得多）---
@@ -167,6 +154,8 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
         const answers = content.filter(part => part.type === 'tool-call').map(part => results.get(part.toolCallId)!)
         if (answers.length) messages.push({ role: 'tool', content: answers.map(answer) } as ModelMessage)
     }
+    // 没留开场时，标记只在第一条不是 user 时留下，避免连续两条 user，也避免开头是 assistant。
+    if (at >= 0 && messages[0]?.role === 'user' && messages[0].content === '【上下文标记，不是用户的新要求】此处之前若有省略的经过，以系统说明里的压缩记录为准。以下是保留的原文。' && messages[1]?.role === 'user') messages.shift()
     // 一条都不剩（例如总结前的现场全被挑掉、总结后还没有新消息）：补一条兜底文字，模型拒收空消息列表。
     if (!messages.length) messages.push({ role: 'user', content: [{ type: 'text', text: '（上下文已压缩，请继续）' }] })
 

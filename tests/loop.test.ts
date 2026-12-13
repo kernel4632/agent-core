@@ -264,7 +264,7 @@ describe('压缩与估算', () => {
         const prompt = JSON.stringify(calls[1].prompt)
         expect(prompt).toContain('这是总结')
         expect(prompt).not.toContain('很长的开场')                         // beforeSummary 0：总结前的原文一个不留
-        expect(prompt).toContain('下一步')                                 // 本次输入落在总结之前，也始终保留
+        expect(prompt).not.toContain('下一步')                               // beforeSummary 0：总结前的轮都不留，不再单独保住那句 user
     })
 
     test('压缩请求里的工具结果占位是合法输出块：chat 请求体里每条 tool 消息都有 content，anthropic 压缩不抛错（#38）', async () => {

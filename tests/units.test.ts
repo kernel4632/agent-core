@@ -41,7 +41,7 @@ describe('context/build', () => {
         history.push({ id: 'e', role: 'error', content: '宿主记录' })
         const built = build(stateOf(history), {})
         expect(built.system).toContain('总结正文')
-        expect(texts(built.messages)[0]).toBe('问3字')                       // 12 轮里留最近 10 轮
+        expect(texts(built.messages)[0]).toBe('问8字')                       // 24 轮里留最近 10 轮，从第 8 问开始
         expect(texts(built.messages).at(-1)).toBe('新问题')
         expect(built.messages.every((message: any) => !('id' in message))).toBe(true)
         expect(JSON.stringify(built.messages)).not.toContain('宿主记录')
@@ -49,42 +49,64 @@ describe('context/build', () => {
 
     test('head 留开场 N 轮，beforeSummary 留总结前 M 轮，顺序按时间', () => {
         const built = build(stateOf(withSummary(6), { context: { head: 1, beforeSummary: 2 } }), {})
-        expect(texts(built.messages).filter(text => text.startsWith('问'))).toEqual(['问1字', '问5字', '问6字'])
+        expect(texts(built.messages).filter(text => text.startsWith('问'))).toEqual(['问1字', '问6字']) // head 1 只留开场那句 user；beforeSummary 2 留最后一问和它的回答
     })
 
     test('budget 超出时从最早的一轮开始丢（只约束 head + beforeSummary 两段）', () => {
         const history = withSummary(4, 1000)                                // 每轮约 600 token
-        const built = build(stateOf(history, { maxContextTokens: 10000, context: { head: 1, beforeSummary: 3, budget: 0.15 } }), {})
-        expect(texts(built.messages).filter(text => text.startsWith('问'))).toEqual(['问3字', '问4字']) // 预算 1500：只装得下最近两轮
+        const built = build(stateOf(history, { maxContextTokens: 10000, context: { head: 1, beforeSummary: 3, budget: 0.08 } }), {})
+        expect(texts(built.messages).filter(text => text.startsWith('问'))).toEqual(['问4字']) // 预算 800：开场那句约 600，加上后面会超，先丢最早的开场
     })
 
-    test('进行中的那一轮整轮放不下：用户那句话必留，再按步从后往前补装得下的最近几步；budget 0 只留那句话', () => {
-        const step = (n: number, size: number): Message[] => [
-            { id: `a${n}`, role: 'assistant', content: [{ type: 'tool-call', toolCallId: `t${n}`, toolName: 'x', input: {} }] },
-            { id: `r${n}`, role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${n}`, toolName: 'x', output: { type: 'text', value: `结果${n}` + '字'.repeat(size) } }] },
-        ]
+    test('只有开头一句 user 的长链按轮留：beforeSummary 数的是 assistant 加它的工具结果，多个工具结果不拆开', () => {
+        const call = (n: number, extra = false): Message[] => ([
+            { id: `a${n}`, role: 'assistant', content: [
+                { type: 'tool-call', toolCallId: `t${n}a`, toolName: 'x', input: {} },
+                ...(extra ? [{ type: 'tool-call', toolCallId: `t${n}b`, toolName: 'x', input: {} }] : []),
+            ] },
+            { id: `r${n}a`, role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${n}a`, toolName: 'x', output: { type: 'text', value: `结果${n}a` } }] },
+            ...(extra ? [{ id: `r${n}b`, role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${n}b`, toolName: 'x', output: { type: 'text', value: `结果${n}b` } }] }] : []),
+        ] as Message[])
         const history: Message[] = [
-            { id: 'u1', role: 'user', content: '旧问题' },
-            { id: 'a0', role: 'assistant', content: [{ type: 'text', text: '旧回答' }] },
-            { id: 'u2', role: 'user', content: '当前任务' },
-            ...step(1, 3000), ...step(2, 3000), ...step(3, 100),
+            { id: 'u1', role: 'user', content: '开始干活' },
+            ...call(1), ...call(2), ...call(3, true),
             { id: 'c', role: 'compact', content: '总结正文' },
+            { id: 'a4', role: 'assistant', content: [{ type: 'text', text: '继续查' }] },
         ]
-        // 预算 4000 × 0.3 = 1200：只装得下最近的第 3 步（1、2 步各约 1800）；调用和结果成对留下。
-        const tight = JSON.stringify(build(stateOf(history, { maxContextTokens: 4000 }), {}).messages)
-        expect(tight).toContain('当前任务')
-        expect(tight).toContain('结果3')
-        expect(tight).not.toContain('结果2')
-        expect(tight).not.toContain('旧问题')
-        // beforeSummary 0 只管"过去的轮次"：进行中那一轮的现场只受 budget 约束。
-        expect(JSON.stringify(build(stateOf(history, { context: { beforeSummary: 0 } }), {}).messages)).toContain('结果1')
-        const none = build(stateOf(history, { context: { budget: 0 } }), {}).messages
-        expect(none).toEqual([{ role: 'user', content: '当前任务' }])
-        // 上一次压缩之前的步已经总结过两次，不再回头捡。
-        const twice: Message[] = [{ id: 'u', role: 'user', content: '任务' }, ...step(1, 10), { id: 'c0', role: 'compact', content: '第一次' }, ...step(2, 10), { id: 'c1', role: 'compact', content: '第二次' }]
-        const again = JSON.stringify(build(stateOf(twice, { maxContextTokens: 4000 }), {}).messages)
-        expect(again).toContain('结果2')
-        expect(again).not.toContain('结果1')
+        const built = build(stateOf(history, { context: { head: 0, beforeSummary: 2 } }), {})
+        const text = JSON.stringify(built.messages)
+        expect(text).not.toContain('开始干活')
+        expect(text).not.toContain('结果1a')
+        expect(text).toContain('结果2a')
+        expect(text).toContain('结果3a')
+        expect(text).toContain('结果3b')                                  // 同一次 assistant 的第二个工具结果跟在同一轮
+        expect(text).toContain('继续查')
+        expect(built.messages[0]).toMatchObject({ role: 'user' })           // 没留开场，第一条是 assistant，前面补标记
+        expect(JSON.stringify(built.messages[0])).toContain('上下文标记')
+        expect(history.some(message => JSON.stringify(message).includes('上下文标记'))).toBe(false)
+    })
+
+    test('head 留开场且中间有省略时，标记插在开场和后面之间；开场和后面连着时不插', () => {
+        const history: Message[] = []
+        for (let i = 1; i <= 4; i += 1) {
+            history.push({ id: `u${i}`, role: 'user', content: `问${i}` })
+            history.push({ id: `a${i}`, role: 'assistant', content: [{ type: 'text', text: `答${i}` }] })
+        }
+        history.push({ id: 'c', role: 'compact', content: '总结正文' })
+        const gap = build(stateOf(history, { context: { head: 1, beforeSummary: 2 } }), {}).messages
+        const textsOf = gap.map((message: any) => typeof message.content === 'string' ? message.content : message.content[0].text)
+        expect(textsOf[0]).toBe('问1')
+        expect(textsOf[1]).toContain('上下文标记')
+        expect(textsOf.slice(2)).toEqual(['问4', '答4'])
+        const joined = build(stateOf(history, { context: { head: 2, beforeSummary: 6 } }), {}).messages
+        expect(JSON.stringify(joined)).not.toContain('上下文标记')
+    })
+
+    test('没留开场且第一条已经是 user 时，不补标记', () => {
+        const built = build(stateOf(withSummary(3), { context: { head: 0, beforeSummary: 2 } }), {})
+        expect(built.messages[0]).toMatchObject({ role: 'user' })
+        expect(String((built.messages[0] as any).content).startsWith('问3')).toBe(true)
+        expect(JSON.stringify(built.messages)).not.toContain('上下文标记')
     })
 
     test('思考块：默认 strip 摘掉（被摘空的消息整条丢），reasoning: send 原样发回', () => {
@@ -192,14 +214,14 @@ describe('history', () => {
         expect(() => append(history, { role: 'compact', content: [] } as any)).toThrow()
     })
 
-    test('turns 按用户回合切分；unanswered 找出没有结果的调用', () => {
+    test('turns 按轮切分：user 一轮，assistant 连同它的多个工具结果一轮；unanswered 找出没有结果的调用', () => {
         const history: Message[] = [
             { id: '0', role: 'assistant', content: [{ type: 'text', text: '开场白' }] },
             { id: '1', role: 'user', content: 'a' },
             { id: '2', role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'x', toolName: 't', input: {} }, { type: 'tool-call', toolCallId: 'y', toolName: 't', input: {} }] },
             { id: '3', role: 'tool', content: [{ type: 'tool-result', toolCallId: 'x', toolName: 't', output: { type: 'text', value: 'ok' } }] },
         ]
-        expect(turns(history).map(turn => turn.length)).toEqual([1, 3])
+        expect(turns(history).map(turn => turn.length)).toEqual([1, 1, 2])
         expect(unanswered(history).map(call => call.toolCallId)).toEqual(['y'])
     })
 })

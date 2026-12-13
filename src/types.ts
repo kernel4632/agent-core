@@ -32,7 +32,7 @@ export interface MediaSwitch { image?: boolean; audio?: boolean; video?: boolean
 export type ReasoningMode = 'send' | 'strip'
 
 // 压缩后的上下文怎么拼：开场 head 轮 → 最新总结 → 总结前最近 beforeSummary 轮 → 总结后全部原文。
-// 单位都是"用户回合"；budget 只约束 head + beforeSummary 两段，基数是 maxContextTokens，超出先丢最早的一轮。
+// 单位都是"轮"：一条 user 一轮，一次 assistant 连同它的全部工具结果一轮。budget 只约束 head + beforeSummary 两段，基数是 maxContextTokens，超出先丢最早的一轮。
 export interface ContextKeep { head?: number; beforeSummary?: number; budget?: number }
 
 // 循环收尾：idleRounds 连续几轮不调工具就结束（默认 3，Infinity 则永不因此结束）；
