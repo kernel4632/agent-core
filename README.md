@@ -257,7 +257,7 @@ agent.tools = [...agent.tools, ...github]
 | `stream` | `true` | 是否流式 |
 | `cache` | 开启 | 提示词缓存：`true` / `false` / `{ key, retention, body }` |
 | `textTools` | `false` | 用文字协议模拟工具调用（给不支持原生工具的模型） |
-| `media` | 全部 `false` | `{ image, audio, video, file }` 逐项开关。没开的类型（用户消息和工具结果里的都算，工具返回的 MCP 风格图片 / 裸媒体块也会整理成同一种存法）发送时换成一句占位文字，history 原样保留，换成支持的模型后原件照常发出 |
+| `media` | 全部 `false` | `{ image, audio, video, file }` 逐项开关。没开的类型（用户消息和工具结果里的都算，工具返回的 MCP 风格图片 / 裸媒体块也会整理成同一种存法）发送时换成一句占位文字，history 原样保留，换成支持的模型后原件照常发出；开了的类型，chat 协议下工具结果里的图按多段内容（image_url）放在 role:'tool' 消息里发，不转成 base64 文字（端点要认这种形状：OpenAI 官方 Chat Completions 只认文字，宿主要用它时可传模型实例或改用 responses / anthropic / gemini 协议） |
 | `reasoning` | `'strip'` | 历史里的思考块发不发回模型：`'strip'` 发送前摘掉（与旧版默认一致），`'send'` 原样发回（供应商要求回传时用）。history 里始终保留。`responses` 协议下 `'send'` 会设 `store: false` 并请求 `reasoning.encrypted_content`，思考发全文而不是 `item_reference`（`providerOptions.openai` 里显式写的优先） |
 | `provider` | — | 原样透传给 AI SDK 的生成参数 |
 | `maxTokens` | — | 单次最大输出 token |

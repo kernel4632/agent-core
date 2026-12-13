@@ -324,6 +324,28 @@ describe('utils', () => {
         expect([strip.store, strip.include, JSON.stringify(strip.input).includes('item_reference')]).toEqual([undefined, undefined, false]) // 默认 strip：不改 store
     })
 
+    test('chat 协议：工具结果里的图按多段内容发（role:tool + image_url），不再被转成 base64 文字；没开图片就只有占位文字、没有 base64（本地模拟）', async () => {
+        const big = 'QUJD'.repeat(1000)
+        const history: Message[] = [
+            { id: 'u', role: 'user', content: '看截图' },
+            { id: 'a', role: 'assistant', content: [{ type: 'tool-call', toolCallId: 't1', toolName: 'shot', input: {} }, { type: 'tool-call', toolCallId: 't2', toolName: 'note', input: {} }] },
+            { id: 'r', role: 'tool', content: [
+                { type: 'tool-result', toolCallId: 't1', toolName: 'shot', output: { type: 'content', value: [{ type: 'text', text: '截图' }, { type: 'file', mediaType: 'image/png', data: { type: 'data', data: big } }] } },
+                { type: 'tool-result', toolCallId: 't2', toolName: 'note', output: { type: 'text', value: '纯文字结果' } }] },
+        ]
+        const answer = { id: 'c', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: '好' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }
+        const bodies: any[] = []
+        const server = Bun.serve({ port: 0, async fetch(request) { bodies.push(await request.json()); return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } }) } })
+        const send = (media: Record<string, boolean>) => ask({ model: 'm', baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'k', protocol: 'chat', stream: false, retry: { maxTries: 0 }, messages: build(stateOf(history, { media }), {}).messages })
+        try { await send({ image: true }); await send({ image: false }) } finally { server.stop(true) }
+        const [on, off] = bodies.map(body => body.messages.filter((message: any) => message.role === 'tool'))
+        expect(on[0].content).toEqual([{ type: 'text', text: '截图' }, { type: 'image_url', image_url: { url: `data:image/png;base64,${big}` } }]) // 多段内容，图是 image_url
+        expect(on[1].content).toBe('纯文字结果')                                          // 没有媒体的文字结果仍是字符串
+        expect(JSON.stringify(off)).not.toContain(big.slice(0, 100))                   // 没开图片：一个字节的 base64 都不发
+        expect(off[0].content).toEqual([{ type: 'text', text: '截图' }, { type: 'text', text: expect.stringContaining('未开启图片输入') }])
+        expect(off[1].content).toBe('纯文字结果')
+    })
+
     test('decide：tool-stop 优先；无工具即 finished；第 N-1 轮提醒、第 N 轮 no-tool', () => {
         const reply = { text: '', reasoning: '', toolCalls: [], usage: {} as any, request: { model: 'm', start: 0, duration: 0 }, messages: [] }
         const result = { toolCallId: 'x', toolName: 't', input: {}, output: {}, stop: true }

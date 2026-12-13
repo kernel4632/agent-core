@@ -7,6 +7,8 @@ configure：把"统一请求数据"翻译成 AI SDK generateText / streamText �
 翻译内容：
 - 连接：model 是字符串时按 protocol 选 provider 现连（chat → openai-compatible，responses → openai，
   anthropic → anthropic，gemini → google），用 baseURL / apiKey；是模型实例就原样用（保留宿主自定义的中间件）；
+- chat 协议的工具结果：带图的结果按多段内容发（role:'tool' 的 content 数组里放 image_url），不再被转成 base64 文字
+  （supportsMultiPartToolContent）；没有媒体的结果和 media 没开时的占位文字照常发，不发 base64；
 - 生成参数：provider 里的字段原样展开（temperature 等）；headers / body 两个是连接参数，单独取出；
   maxTokens → maxOutputTokens，provider 里显式写的 maxOutputTokens 优先；
   这一笔不发原生工具时（没有工具、文字工具模式、压缩请求）去掉 toolChoice：它只对工具有意义，
@@ -65,7 +67,7 @@ export function configure(request: AskRequest, system: string | undefined, messa
             return fetch(input, { ...init, body: merged })
         }) as typeof fetch : undefined
         const settings = { baseURL, apiKey, headers, fetch: fetcher }
-        if (protocol === 'chat') languageModel = createOpenAICompatible({ ...settings, baseURL: baseURL!, name: 'agent', includeUsage: request.includeUsage ?? true, supportsStructuredOutputs: Boolean(output) }).chatModel(model) // includeUsage：流式也带 usage，token 校准靠它；宿主可关。
+        if (protocol === 'chat') languageModel = createOpenAICompatible({ ...settings, baseURL: baseURL!, name: 'agent', includeUsage: request.includeUsage ?? true, supportsStructuredOutputs: Boolean(output), supportsMultiPartToolContent: true }).chatModel(model) // includeUsage：流式也带 usage，token 校准靠它；宿主可关。
         else if (protocol === 'responses') languageModel = createOpenAI(settings).responses(model)
         else if (protocol === 'anthropic') languageModel = createAnthropic(settings).languageModel(model)
         else if (protocol === 'gemini') languageModel = createGoogle(settings).languageModel(model)
