@@ -11,9 +11,10 @@
 - 每次尝试都套一个 timeout 限时信号；超时的错误由 classify 贴成 'timeout'，照常参与重试；
 - signal 一旦取消，正在等的退避立刻结束并抛 cancelled()。
 
-本文件只依赖同目录的 errors.ts；没有模块级可变状态，计数都在一次 retry 调用的局部变量里。
+本文件只依赖同目录的 errors.ts 和运行时自带的 timers/promises；没有模块级可变状态，计数都在一次 retry 调用的局部变量里。
 */
 
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { Config, RetryOptions } from '../types.ts'
 import { classify, cancelled, tell } from './errors.ts'
 
@@ -50,7 +51,7 @@ export async function retry<T>(
         if (signal?.aborted) throw cancelled()                          // 进来时（或退避结束时）已经取消：不再发请求。
         // 这一次专属的限时信号：每次重新计时，不能复用上一次的（它的定时器可能已经快到点）。
         const limit = timeout !== undefined && Number.isFinite(timeout) && timeout > 0 ? AbortSignal.timeout(timeout) : null
-        const merged = limit && signal ? AbortSignal.any([signal, limit]) : limit ?? signal ?? new AbortController().signal
+        const merged = AbortSignal.any([signal, limit].filter(one => one !== null && one !== undefined))
         try {
             return await fn({ attempt, signal: merged })
         } catch (error) {
@@ -74,12 +75,8 @@ export async function retry<T>(
             const delay = Math.min(Math.round(baseDelay * 2 ** (attempt - 1)), maxDelay) // 5、10、20 … 直到封顶。
             if (Date.now() - started + delay > maxElapsed) throw error    // 再等一次就超过总时长：现在就停。
             void tell(onRetry, { attempt, maxTries, error: error as Error, delay }) // 宿主回调出错（含异步拒绝）不影响重试。
-            // 等退避；期间 stop() 立刻结束等待。
-            await new Promise<void>(resolve => {
-                const timer = setTimeout(done, delay)
-                function done() { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve() }
-                signal?.addEventListener('abort', done, { once: true })
-            })
+            // 等退避；期间 stop() 立刻结束等待（sleep 被取消会拒绝，吞掉后由循环开头抛 cancelled()）。
+            await sleep(delay, undefined, { signal }).catch(() => {})
         }
     }
 }
