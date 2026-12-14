@@ -14,5 +14,5 @@ export type {
     Tool, ToolContext, ToolCall, ToolResult,
     AskRequest, Reply, RetryOptions, RetryFilter, ErrorKind,
     Protocol, ModelInput, MediaSwitch, ReasoningMode, ContextKeep, CacheOption,
-    LoopOptions, CompactFn, CompactOutput, ToolCallEvent, BeforeAskEvent,
+    LoopOptions, CompactFn, CompactOutput, ToolApproveEvent, BeforeAskEvent,
 } from './src/types.ts'

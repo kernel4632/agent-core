@@ -152,7 +152,7 @@ describe('工具执行', () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }, { text: '好' }])
         const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
-        await agent.send('hi', { onEvent: event => { if (event.type === 'tool-call') event.deny('今天不行') } })
+        await agent.send('hi', { onEvent: event => { if (event.type === 'tool-approve') event.deny('今天不行') } })
         expect(results(agent.history)[0].output).toEqual({ type: 'execution-denied', reason: '今天不行' })
     })
 
@@ -172,28 +172,28 @@ describe('工具执行', () => {
         let text = ''
         const answer = await Agent.create({ model, tools: dir, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text-delta') text += event.text } })
         const first = types.slice(0, types.indexOf('step') + 1)
-        // 流式片段仍在请求进行中冒出；tool-call 等 assistant 写入后再发（带 deny）；放行后 tool-run 马上执行
-        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input-delta', 'tool-input-delta', 'tool-input-end', 'request-end', 'message', 'tool-call', 'tool-run', 'message', 'tool-result', 'step'])
+        // 流式片段和 tool-call 都在请求进行中冒出（request-end 之前）；assistant 写入后发 tool-approve（带 deny），不拒绝就执行
+        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input-delta', 'tool-input-delta', 'tool-input-end', 'tool-call', 'request-end', 'message', 'tool-approve', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-input-delta').map(event => event.delta).join('')).toBe('{"x":1}')
         const input = events.find(event => event.type === 'tool-input-start')
         expect(events.find(event => event.type === 'tool-input-end').end).toBeGreaterThanOrEqual(input.start)
         expect(events.find(event => event.type === 'request-end').request.first).toBe(input.start - events.find(event => event.type === 'request-start').start)
         expect(events.find(event => event.type === 'tool-call').call).toEqual({ toolCallId: 'c1', toolName: 'a', input: { x: 1 } })
-        expect(events.find(event => event.type === 'tool-run')).toEqual({ type: 'tool-run', toolCallId: 'c1', toolName: 'a' })
+        expect(events.find(event => event.type === 'tool-approve')).toMatchObject({ type: 'tool-approve', toolCallId: 'c1', toolName: 'a' })
         expect(types.filter(type => type === 'request-start')).toHaveLength(2)
         expect(types.filter(type => type === 'request-end')).toHaveLength(2)
         expect(types.at(-1)).toBe('step')
         expect(text).toBe(answer.text)
     })
 
-    test('非流式：tool-call 在 assistant 写入后发出；拒绝的调用没有 tool-run；无效调用照样冒出来', async () => {
+    test('非流式：tool-call 在 request-end 之前发出，tool-approve 在 assistant 写入后发出；deny 在 tool-approve 上；无效调用没有 tool-approve', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a', id: 'ok' }, { name: 'a', id: 'no' }, { name: 'ghost', id: 'bad' }] }, { text: '好' }])
         const types: string[] = []
         const events: any[] = []
-        await Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { events.push(event); types.push(event.type); if (event.type === 'tool-call' && event.call.toolCallId !== 'ok') event.deny() } })
-        expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'before-ask', 'request-start', 'request-end', 'message', 'tool-call', 'tool-call', 'tool-call', 'tool-run', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
-        expect(events.filter(event => event.type === 'tool-run').map(event => event.toolCallId)).toEqual(['ok'])
+        await Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { events.push(event); types.push(event.type); if (event.type === 'tool-approve' && event.toolCallId !== 'ok') event.deny() } })
+        expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'before-ask', 'request-start', 'tool-call', 'tool-call', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-approve', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
+        expect(events.filter(event => event.type === 'tool-approve').map(event => event.toolCallId)).toEqual(['ok', 'no'])
         expect(events.find(event => event.type === 'tool-call' && event.call.toolCallId === 'bad').call.invalid).toBeString()
     })
 
@@ -438,7 +438,7 @@ describe('Agent.LLM.ask', () => {
 })
 
 describe('回调与诊断', () => {
-    test('onEvent 抛错或返回被拒绝的 Promise 都不打断循环；message / before-ask / tool-call / tool-run / step 会被等待；返回 steps', async () => {
+    test('onEvent 抛错或返回被拒绝的 Promise 都不打断循环；message / before-ask / tool-approve / step 会被等待；返回 steps', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }, { text: '好' }])
         const agent = Agent.create({ model, tools: dir, loop: { idleRounds: 1 } })          // 流式：片段事件是高频回调
@@ -447,31 +447,31 @@ describe('回调与诊断', () => {
             onEvent: async event => {
                 if (event.type === 'message') { await Bun.sleep(50); order.push(`message:${event.message.role}`) }
                 if (event.type === 'tool-result') order.push('result')
-                if (event.type === 'tool-run') { await Bun.sleep(50); order.push('run') }
+                if (event.type === 'tool-approve') { await Bun.sleep(50); order.push('run') }
                 if (event.type === 'step') { await Bun.sleep(50); order.push(`step${event.step}`) }
                 throw new Error('宿主回调坏了')
             },
         })
         expect(answer).toMatchObject({ reason: 'no-tool', text: '好', steps: 2 })
-        // message 被等待：assistant 写入后才 tool-run，tool 写入后才 tool-result
+        // message 被等待：assistant 写入后才 tool-approve，tool 写入后才 tool-result
         expect(order).toEqual(['message:user', 'message:assistant', 'run', 'message:tool', 'result', 'step1', 'message:assistant', 'step2'])
     })
 
-    test('无效调用（工具不存在）不执行，写"调用无效"结果；对无效调用 deny 不生效；有效调用可 deny', async () => {
+    test('无效调用（工具不存在）不执行、没有 tool-approve，写"调用无效"结果；有效调用可 deny', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'ghost' }, { name: 'a' }] }, { text: '好' }])
         const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
-        await agent.send('hi', { onEvent: event => { if (event.type === 'tool-call') event.deny('今天不行') } })
+        await agent.send('hi', { onEvent: event => { if (event.type === 'tool-approve') event.deny('今天不行') } })
         const [ghost, first] = results(agent.history)
         expect(ghost.output).toMatchObject({ type: 'error-text', value: expect.stringContaining('工具调用无效') })
         expect(first.output).toEqual({ type: 'execution-denied', reason: '今天不行' })
     })
 
-    test('tool-call 等待中 stop()：立即不等，写"已取消"，send 以 aborted 拒绝', async () => {
+    test('tool-approve 等待中 stop()：立即不等，写"已取消"，send 以 aborted 拒绝', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }])
         const agent: Agent = Agent.create({ model, tools: dir, stream: false })
-        const running = agent.send('hi', { onEvent: event => { if (event.type === 'tool-call') { setTimeout(() => void agent.stop(), 50); return new Promise(() => {}) } } })
+        const running = agent.send('hi', { onEvent: event => { if (event.type === 'tool-approve') { setTimeout(() => void agent.stop(), 50); return new Promise(() => {}) } } })
         expect((await running.catch(e => e)).kind).toBe('aborted')
         expect(results(agent.history)[0].output.value).toBe('工具执行已取消')
     })

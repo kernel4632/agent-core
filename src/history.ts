@@ -63,7 +63,7 @@ export function append(history: Message[], draft: Draft): Message {
 
 /*
 record：追加一条历史并通知宿主。只有确实写入时才发 message（重复的 error 只返回已有那条，不发事件）。
-message 事件会被等待：宿主可以在这里按真实 id 落盘，再让循环继续。回调出错不影响写入结果。
+message 事件会被等待：宿主可以在这里按真实 id 展示，再让循环继续（落盘等 step：那时 history 才能直接发给模型）。回调出错不影响写入结果。
 */
 export async function record(history: Message[], draft: Draft, onEvent?: (event: Event) => unknown): Promise<Message> {
     const length = history.length
