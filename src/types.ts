@@ -43,8 +43,8 @@ export interface LoopOptions { idleRounds?: number; idleReminder?: string }
 export type CompactFn = (history: Message[], ctx: { signal?: AbortSignal }) => Promise<CompactOutput> | CompactOutput
 export type CompactOutput = Array<import('ai').ModelMessage | Omit<CompactMessage, 'id'>>
 
-// 提示词缓存：true 用默认键；对象自定义键、保留时长或额外请求体；false 关闭。
-export type CacheOption = boolean | { key?: string; retention?: string; body?: Record<string, unknown> }
+// 提示词缓存：true 用默认键；对象自定义键和保留时长；false 关闭。额外请求体字段写在 provider.body。
+export type CacheOption = boolean | { key?: string; retention?: string }
 
 // 重试过滤：函数直接判断（返回 false = 不重试）；对象的 shouldRetry 返回 false、或命中任一 skip 维度即不重试。
 export type RetryFilter = ((error: unknown) => boolean) | { shouldRetry?: (error: unknown) => boolean; skipCodes?: number[]; skipText?: string | RegExp; skipKinds?: ErrorKind[] }
@@ -72,7 +72,7 @@ export interface Config {
     textTools?: boolean                       // 显式开关：打开后用文字协议模拟工具调用
     media?: MediaSwitch                       // 发给模型的媒体类型开关；没开的换成占位文字，不报错、不改 history
     includeUsage?: boolean                    // chat 协议流式时请求 usage（stream_options），默认 true；不认这个字段的中转站设 false
-    reasoning?: ReasoningMode                 // 历史里的思考内容发不发回模型，默认 'strip'（与旧版一致）
+    reasoning?: ReasoningMode                 // 历史里的思考内容发不发回模型，默认 'strip'
     provider?: Record<string, unknown>        // 原样透传给 AI SDK 的生成参数
     maxTokens?: number                        // 单次生成的最大输出 token
     maxToolOutput?: number                    // 单个工具结果最多保留多少字符；默认不截断（截断时保留开头 70% + 结尾 30%）

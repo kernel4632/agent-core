@@ -17,6 +17,7 @@
     },
     "body": {
      "model": "glm-flash-latest",
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/compact/v1:glm-flash-latest:13757641781648859422",
      "messages": [
       {
        "role": "system",
@@ -46,8 +47,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/compact/v1:glm-flash-latest:8985599400104902409"
+     }
     }
    },
    "response": {

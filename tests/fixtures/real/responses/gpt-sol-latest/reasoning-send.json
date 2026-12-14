@@ -33,12 +33,12 @@
      "include": [
       "reasoning.encrypted_content"
      ],
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/reasoning-send/v1:gpt-sol-latest:290873116282709081",
      "reasoning": {
       "effort": "low",
       "summary": "auto"
      },
-     "stream": true,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/reasoning-send/v1:gpt-sol-latest:5333506911701590657"
+     "stream": true
     }
    },
    "response": {
@@ -123,12 +123,12 @@
      "include": [
       "reasoning.encrypted_content"
      ],
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/reasoning-send/v1:gpt-sol-latest:290873116282709081",
      "reasoning": {
       "effort": "low",
       "summary": "auto"
      },
-     "stream": true,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/reasoning-send/v1:gpt-sol-latest:5333506911701590657"
+     "stream": true
     }
    },
    "response": {

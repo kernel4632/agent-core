@@ -29,6 +29,7 @@
       }
      ],
      "max_output_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/tools-parallel/v1:gpt-sol-latest:290873116282709081",
      "tools": [
       {
        "type": "function",
@@ -70,8 +71,7 @@
       }
      ],
      "tool_choice": "auto",
-     "stream": true,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/tools-parallel/v1:gpt-sol-latest:5333506911701590657"
+     "stream": true
     }
    },
    "response": {
@@ -147,6 +147,7 @@
       }
      ],
      "max_output_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/tools-parallel/v1:gpt-sol-latest:290873116282709081",
      "tools": [
       {
        "type": "function",
@@ -188,8 +189,7 @@
       }
      ],
      "tool_choice": "auto",
-     "stream": true,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/tools-parallel/v1:gpt-sol-latest:5333506911701590657"
+     "stream": true
     }
    },
    "response": {

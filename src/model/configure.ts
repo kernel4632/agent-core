@@ -10,12 +10,14 @@ configure：把"统一请求数据"翻译成 AI SDK generateText / streamText �
 - chat 协议的工具结果：带图的结果按多段内容发（role:'tool' 的 content 数组里放 image_url），不再被转成 base64 文字
   （supportsMultiPartToolContent）；没有媒体的结果和 media 没开时的占位文字照常发，不发 base64；
 - 生成参数：provider 里的字段原样展开（temperature 等）；headers / body 两个是连接参数，单独取出；
+  body 是宿主要并进请求体的额外字段，AI SDK 没有通用入口，只能接管自建连接的 fetch 合并进去；
   maxTokens → maxOutputTokens，provider 里显式写的 maxOutputTokens 优先；
   这一笔不发原生工具时（没有工具、文字工具模式、压缩请求）去掉 toolChoice：它只对工具有意义，
   单独发出去部分服务商会拒收，'required' 还会让 AI SDK 因"没调工具"把正常回答判成错误；
 - includeUsage（默认 true）：chat 协议流式时请求 usage，token 校准靠它；个别不认 stream_options 的中转站设 false；
 - 提示词缓存（默认开启，实测数据见下）：
     chat / responses：服务端按 prompt_cache_key 路由到同一处缓存。不发 0%，发了第二步起 99%；
+      用 AI SDK 的 providerOptions 发：chat 写在 providerOptions.agent（原样并进请求体），responses 写 openai.promptCacheKey；
     anthropic：服务端不自动缓存，必须在内容块上标 cache_control（system 一个、最后一条消息一个），与宿主已有的 providerOptions 合并；
     gemini：隐式缓存由服务端决定，请求里没有可发的字段；
 - 结构化输出：output 有值就挂上 AI SDK 的 output 参数，没值就不挂（不需要单独开关）；
@@ -47,23 +49,19 @@ export function configure(request: AskRequest, system: string | undefined, messa
     if (!model || !Array.isArray(messages)) throw new TypeError('model and messages are required')
     if (typeof model === 'string' && !baseURL) throw new TypeError('string models need baseURL; or pass an AI SDK model instance')
     const { headers, body, toolChoice, ...generation } = provider as { headers?: Record<string, string>; body?: Record<string, unknown> } & Record<string, unknown>
-    // 模型实例的连接归创建者管：这个包换不了它的 fetch，所以默认缓存对实例安静跳过。
+    // 模型实例的 provider 名字由创建者决定，缓存字段不知道该挂在哪，所以默认缓存对实例安静跳过。
     const cache = typeof model === 'string' ? request.cache ?? true : false
+    const cacheOptions = typeof cache === 'object' ? cache : {}
+    // 缓存键只取"这段对话从哪开始"：同一个 Agent 的连续请求开头相同，自然落在同一个键上。
+    const cacheKey = cacheOptions.key ?? `agent:${baseURL}:${model}:${Bun.hash(system ?? '')}`
 
     let languageModel: LanguageModel
     if (typeof model !== 'string') languageModel = model
     else {
-        // 缓存键只取"这段对话从哪开始"：同一个 Agent 的连续请求开头相同，自然落在同一个键上。
-        // 哈希的写法和旧实现一致（JSON.stringify 之后再 hash），升级前后同一段对话落在同一个键上，缓存不白丢。
-        const cacheOptions = typeof cache === 'object' ? cache : {}
-        const cacheBody = cache && (protocol === 'chat' || protocol === 'responses')
-            ? { prompt_cache_key: cacheOptions.key ?? `agent:${baseURL}:${model}:${Bun.hash(JSON.stringify(system || ''))}`, ...(cacheOptions.retention ? { prompt_cache_retention: cacheOptions.retention } : {}) }
-            : {}
-        const extraBody = { ...cacheBody, ...(cache ? cacheOptions.body : {}), ...body } // 宿主的 body 可以覆盖默认缓存字段。
-        // 只有自建的连接才能接管 fetch：把额外字段并进 AI SDK 已经组好的请求体，请求头、方法、取消信号原样保留。
-        const fetcher = Object.keys(extraBody).length ? (async (input: string | URL | Request, init?: RequestInit) => {
+        // 宿主的 body：接管自建连接的 fetch，并进 AI SDK 已经组好的请求体（可覆盖缓存字段），请求头、方法、取消信号原样保留。
+        const fetcher = body && Object.keys(body).length ? (async (input: string | URL | Request, init?: RequestInit) => {
             const raw = init?.body
-            const merged = typeof raw === 'string' ? JSON.stringify({ ...JSON.parse(raw), ...extraBody }) : raw
+            const merged = typeof raw === 'string' ? JSON.stringify({ ...JSON.parse(raw), ...body }) : raw
             return fetch(input, { ...init, body: merged })
         }) as typeof fetch : undefined
         const settings = { baseURL, apiKey, headers, fetch: fetcher }
@@ -91,11 +89,18 @@ export function configure(request: AskRequest, system: string | undefined, messa
     const sentSystem = anthropicCache && system ? { role: 'system' as const, content: system, providerOptions: EPHEMERAL } : system
 
     // responses + reasoning 'send'：思考要发全文才能原样带回。按 AI SDK 的做法关掉 store、请求 reasoning.encrypted_content，
-    // 加密的思考随回复进 history，下次作为完整的 reasoning 条目发出，而不是 item_reference。宿主在 providerOptions.openai 里显式写的优先。
+    // 加密的思考随回复进 history，下次作为完整的 reasoning 条目发出，而不是 item_reference。
+    // 缓存键同样走 providerOptions。宿主在 providerOptions 里显式写的都优先。
     const host = generation.providerOptions as Record<string, Record<string, any>> | undefined
-    const providerOptions = protocol === 'responses' && request.reasoning === 'send'
-        ? { ...host, openai: { store: false, ...host?.openai, include: [...new Set([...(host?.openai?.include ?? []), 'reasoning.encrypted_content'])] } }
-        : host
+    let providerOptions = host
+    if (cache && protocol === 'chat') providerOptions = { ...host, agent: { prompt_cache_key: cacheKey, ...(cacheOptions.retention ? { prompt_cache_retention: cacheOptions.retention } : {}), ...host?.agent } }
+    const send = protocol === 'responses' && request.reasoning === 'send'
+    if (protocol === 'responses' && (cache || send)) providerOptions = { ...host, openai: {
+        ...(cache ? { promptCacheKey: cacheKey, ...(cacheOptions.retention ? { promptCacheRetention: cacheOptions.retention } : {}) } : {}),
+        ...(send ? { store: false } : {}),
+        ...host?.openai,
+        ...(send ? { include: [...new Set([...(host?.openai?.include ?? []), 'reasoning.encrypted_content'])] } : {}),
+    } }
     return {
         ...generation,
         ...(providerOptions ? { providerOptions } : {}),                                                    // 宿主的生成参数整包展开，不逐个列字段。

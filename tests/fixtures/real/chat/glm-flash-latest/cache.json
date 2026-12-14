@@ -18,6 +18,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 50,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/cache/v1:glm-flash-latest:7165308639165909332",
      "messages": [
       {
        "role": "system",
@@ -27,8 +28,7 @@
        "role": "user",
        "content": "第 7 条守则说了什么？一句话"
       }
-     ],
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/cache/v1:glm-flash-latest:7313167549029230210"
+     ]
     }
    },
    "response": {
@@ -72,6 +72,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 50,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/cache/v1:glm-flash-latest:7165308639165909332",
      "messages": [
       {
        "role": "system",
@@ -81,8 +82,7 @@
        "role": "user",
        "content": "第 7 条守则说了什么？一句话"
       }
-     ],
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/cache/v1:glm-flash-latest:7313167549029230210"
+     ]
     }
    },
    "response": {

@@ -18,6 +18,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:17250671934689882274",
      "messages": [
       {
        "role": "system",
@@ -31,8 +32,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:1079540195225130241"
+     }
     }
    },
    "response": {
@@ -84,6 +84,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:17250671934689882274",
      "messages": [
       {
        "role": "system",
@@ -114,8 +115,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:1079540195225130241"
+     }
     }
    },
    "response": {
@@ -176,6 +176,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:17250671934689882274",
      "messages": [
       {
        "role": "system",
@@ -214,8 +215,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:1079540195225130241"
+     }
     }
    },
    "response": {
@@ -289,6 +289,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:17250671934689882274",
      "messages": [
       {
        "role": "system",
@@ -327,8 +328,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:1079540195225130241"
+     }
     }
    },
    "response": {
@@ -375,6 +375,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:17250671934689882274",
      "messages": [
       {
        "role": "system",
@@ -421,8 +422,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:1079540195225130241"
+     }
     }
    },
    "response": {
@@ -469,6 +469,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:17250671934689882274",
      "messages": [
       {
        "role": "system",
@@ -523,8 +524,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-tools/v1:glm-flash-latest:1079540195225130241"
+     }
     }
    },
    "response": {

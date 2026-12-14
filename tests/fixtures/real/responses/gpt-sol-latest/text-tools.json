@@ -33,8 +33,8 @@
       }
      ],
      "max_output_tokens": 400,
-     "stream": true,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/text-tools/v1:gpt-sol-latest:1079540195225130241"
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/text-tools/v1:gpt-sol-latest:17250671934689882274",
+     "stream": true
     }
    },
    "response": {
@@ -110,8 +110,8 @@
       }
      ],
      "max_output_tokens": 400,
-     "stream": true,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/text-tools/v1:gpt-sol-latest:1079540195225130241"
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/text-tools/v1:gpt-sol-latest:17250671934689882274",
+     "stream": true
     }
    },
    "response": {
@@ -209,8 +209,8 @@
       }
      ],
      "max_output_tokens": 400,
-     "stream": true,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/text-tools/v1:gpt-sol-latest:1079540195225130241"
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/text-tools/v1:gpt-sol-latest:17250671934689882274",
+     "stream": true
     }
    },
    "response": {
@@ -316,8 +316,8 @@
       }
      ],
      "max_output_tokens": 400,
-     "stream": true,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/text-tools/v1:gpt-sol-latest:1079540195225130241"
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/text-tools/v1:gpt-sol-latest:17250671934689882274",
+     "stream": true
     }
    },
    "response": {

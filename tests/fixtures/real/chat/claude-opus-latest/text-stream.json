@@ -18,6 +18,7 @@
     "body": {
      "model": "claude-opus-latest",
      "max_tokens": 1000,
+     "prompt_cache_key": "agent:http://127.0.0.1:47310/chat/claude-opus-latest/text-stream/v1:claude-opus-latest:290873116282709081",
      "messages": [
       {
        "role": "user",
@@ -27,8 +28,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47310/chat/claude-opus-latest/text-stream/v1:claude-opus-latest:5333506911701590657"
+     }
     }
    },
    "response": {

@@ -33,7 +33,7 @@
       }
      ],
      "max_output_tokens": 50,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/cache/v1:gpt-sol-latest:7313167549029230210"
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/cache/v1:gpt-sol-latest:7165308639165909332"
     }
    },
    "response": {
@@ -106,7 +106,7 @@
       }
      ],
      "max_output_tokens": 50,
-     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/cache/v1:gpt-sol-latest:7313167549029230210"
+     "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/cache/v1:gpt-sol-latest:7165308639165909332"
     }
    },
    "response": {

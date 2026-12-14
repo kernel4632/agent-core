@@ -18,6 +18,7 @@
     "body": {
      "model": "agent-core-no-such-model",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/error-model/v1:agent-core-no-such-model:290873116282709081",
      "messages": [
       {
        "role": "user",
@@ -27,8 +28,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/error-model/v1:agent-core-no-such-model:5333506911701590657"
+     }
     }
    },
    "response": {
@@ -67,6 +67,7 @@
     "body": {
      "model": "agent-core-no-such-model",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/error-model/v1:agent-core-no-such-model:290873116282709081",
      "messages": [
       {
        "role": "user",
@@ -76,8 +77,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/error-model/v1:agent-core-no-such-model:5333506911701590657"
+     }
     }
    },
    "response": {

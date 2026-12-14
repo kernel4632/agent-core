@@ -18,6 +18,7 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/image/v1:glm-flash-latest:290873116282709081",
      "messages": [
       {
        "role": "user",
@@ -38,8 +39,7 @@
      "stream": true,
      "stream_options": {
       "include_usage": true
-     },
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/image/v1:glm-flash-latest:5333506911701590657"
+     }
     }
    },
    "response": {

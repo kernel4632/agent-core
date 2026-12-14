@@ -216,7 +216,7 @@ describe('工具子进程细节', () => {
 })
 
 describe('请求体', () => {
-    test('chat：prompt_cache_key 沿用旧实现的哈希；includeUsage: false 时流式请求不带 stream_options', async () => {
+    test('chat：prompt_cache_key 由 providerOptions 发出；includeUsage: false 时流式请求不带 stream_options', async () => {
         const bodies: any[] = []
         const fake = Bun.serve({
             port: 0,
@@ -232,7 +232,7 @@ describe('请求体', () => {
             const messages = [{ role: 'user' as const, content: 'hi' }]
             expect((await Agent.LLM.ask({ model: 'm', baseURL, apiKey: 'k', system: '系统', messages })).text).toBe('好')
             await Agent.LLM.ask({ model: 'm', baseURL, apiKey: 'k', system: '系统', messages, includeUsage: false })
-            expect(bodies[0].prompt_cache_key).toBe(`agent:${baseURL}:m:${Bun.hash(JSON.stringify('系统'))}`)
+            expect(bodies[0].prompt_cache_key).toBe(`agent:${baseURL}:m:${Bun.hash('系统')}`)
             expect(bodies[0].stream_options).toEqual({ include_usage: true })
             expect(bodies[1].stream_options).toBeUndefined()
         } finally { fake.stop(true) }

@@ -18,13 +18,13 @@
     "body": {
      "model": "glm-flash-latest",
      "max_tokens": 400,
+     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-generate/v1:glm-flash-latest:290873116282709081",
      "messages": [
       {
        "role": "user",
        "content": "只回复两个字：你好"
       }
-     ],
-     "prompt_cache_key": "agent:http://127.0.0.1:47303/chat/glm-flash-latest/text-generate/v1:glm-flash-latest:5333506911701590657"
+     ]
     }
    },
    "response": {
