@@ -50,6 +50,7 @@ export function classify(error: unknown, timeout?: AbortSignal | null): ErrorKin
     const text = texts.join('\n')
     let kind: ErrorKind
     if (timeout?.aborted) kind = 'timeout'                                                      // 我们自己的限时先判，避免被当成用户取消。
+    else if (name === 'TimeoutError' || target.cause?.name === 'TimeoutError') kind = 'timeout'        // 运行时自己的超时（Bun fetch 空闲超时、AbortSignal.timeout），AI SDK 可能包在 cause 里（#47）。
     else if (name === 'AbortError' || target.code === 'ABORT_ERR') kind = 'aborted'              // 用户 stop() 或外部取消。
     else if ((status === 400 && OVERFLOW_GENERAL.test(text)) || OVERFLOW_ANTHROPIC.test(text) || name === 'LengthFinishReasonError') kind = 'overflow' // 上下文超长：交给 loop 压缩后重发。
     else if (name === 'AI_TypeValidationError' || name === 'AI_NoObjectGeneratedError') kind = 'unknown' // 连上了、状态码也成功，只是内容对不上格式。

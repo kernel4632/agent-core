@@ -91,7 +91,7 @@ export interface Config {
 
 // 请求记录：产出这条消息的那次模型请求（一次请求 = 一条 assistant / compact 消息，纯调工具也算）。
 // 只有模型、没有供应商；start 是请求发出的毫秒时间戳，first / duration 是相对它的耗时（毫秒）；
-// first 只在流式时有；usage 只放供应商真报了的字段（缓存读写都算在 input 里），一个都没报就没有 usage。
+// first 只在流式时有：模型吐出第一个片段的时刻 - start，等于最早那个 -start 事件的时间戳 - start（文字工具模式扣住的正文除外，那时 text-start 更晚）；usage 只放供应商真报了的字段（缓存读写都算在 input 里），一个都没报就没有 usage。
 // 和失败记录的 request 同名对称：成功的请求挂在回复上，失败的挂在 error 上。build 发给模型前去掉。
 export interface RequestRecord {
     model: string
@@ -246,12 +246,12 @@ export type Event =
     | { type: 'request-start'; model: string; start: number; attempt: number; compact?: true }   // 请求真正发出：模型名、开始时间（同 RequestRecord）、第几次尝试
     | { type: 'text-start' | 'reasoning-start'; start: number; compact?: true }                   // 一段正文 / 思考开始推送：时间戳（只在流式时有）
     | { type: 'text-delta' | 'reasoning-delta'; text: string; compact?: true }                    // 正文 / 思考片段
-    | { type: 'text-end' | 'reasoning-end'; compact?: true }                                      // 这一段推完了
+    | { type: 'text-end' | 'reasoning-end'; end: number; compact?: true }                         // 这一段推完了：时间戳
     | { type: 'request-end'; usage: Usage; request: RequestRecord; compact?: true }               // 请求成功收尾：补齐的用量 + 请求记录
     | { type: 'request-error'; attempt: number; error: RequestError; retry?: { delay: number; maxTries?: number }; compact?: true } // 这次尝试失败；maxTries 省略 = 不限
-    | { type: 'tool-input-start'; toolCallId: string; toolName: string }                          // 模型开始写一个工具调用（只在流式原生工具时有）
+    | { type: 'tool-input-start'; toolCallId: string; toolName: string; start: number }           // 模型开始写一个工具调用：时间戳（只在流式原生工具时有）
     | { type: 'tool-input-delta'; toolCallId: string; delta: string }                             // 调用参数的原始文字片段（JSON 还没写完）
-    | { type: 'tool-input-end'; toolCallId: string }                                              // 参数写完（紧接着是 tool-call）
+    | { type: 'tool-input-end'; toolCallId: string; end: number }                                 // 参数写完：时间戳（紧接着是 tool-call）
     | { type: 'before-ask' } & Omit<BeforeAskEvent, 'type'>                                       // 会被等待：即将问模型，可 inject
     | ToolCallEvent                                                                               // 会被等待：调用已写入 history，可 deny
     | { type: 'tool-run'; toolCallId: string; toolName: string }                                  // 会被等待：已放行，工具马上开始执行

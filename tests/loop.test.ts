@@ -174,6 +174,9 @@ describe('工具执行', () => {
         // 流式片段仍在请求进行中冒出；tool-call 等 assistant 写入后再发（带 deny）；放行后 tool-run 马上执行
         expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input-delta', 'tool-input-delta', 'tool-input-end', 'request-end', 'message', 'tool-call', 'tool-run', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-input-delta').map(event => event.delta).join('')).toBe('{"x":1}')
+        const input = events.find(event => event.type === 'tool-input-start')
+        expect(events.find(event => event.type === 'tool-input-end').end).toBeGreaterThanOrEqual(input.start)
+        expect(events.find(event => event.type === 'request-end').request.first).toBe(input.start - events.find(event => event.type === 'request-start').start)
         expect(events.find(event => event.type === 'tool-call').call).toEqual({ toolCallId: 'c1', toolName: 'a', input: { x: 1 } })
         expect(events.find(event => event.type === 'tool-run')).toEqual({ type: 'tool-run', toolCallId: 'c1', toolName: 'a' })
         expect(types.filter(type => type === 'request-start')).toHaveLength(2)
@@ -324,6 +327,11 @@ describe('压缩与估算', () => {
         // 边界：每段 -start（带时间戳）→ -delta… → -end，换种类先收尾上一段（#45）
         expect(inner.map(event => event.type).filter((type, i, all) => type !== all[i - 1])).toEqual(['request-start', 'reasoning-start', 'reasoning-delta', 'reasoning-end', 'text-start', 'text-delta', 'text-end', 'request-end'])
         expect(typeof inner.find(event => event.type === 'text-start').start).toBe('number')
+        // 时间戳：每个边界都带；first 和最早的 -start 是同一次时钟（#46）
+        const at = (type: string) => inner.find(event => event.type === type)
+        expect(at('reasoning-end').end).toBeGreaterThanOrEqual(at('reasoning-start').start)
+        expect(at('text-end').end).toBeGreaterThanOrEqual(at('text-start').start)
+        expect(at('request-end').request.first).toBe(at('reasoning-start').start - at('request-start').start)
         expect(inner.at(-1).type).toBe('request-end')
         expect(events[end + 1]).toMatchObject({ type: 'message', message: { role: 'compact', content: '总结' } })
         expect(events[end + 1].message.id).toBe(agent.history.at(-1)!.id)

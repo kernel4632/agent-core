@@ -312,6 +312,8 @@ describe('utils', () => {
         expect(classify({ statusCode: 400, message: 'maximum context length is 8192' })).toBe('overflow')
         expect(classify(new DOMException('x', 'AbortError'))).toBe('aborted')
         expect(classify(new TypeError('fetch failed'))).toBe('network')
+        expect(classify(new DOMException('The operation timed out.', 'TimeoutError'))).toBe('timeout')               // Bun fetch 空闲超时（#47）
+        expect(classify({ name: 'AI_APICallError', message: 'Cannot connect', cause: new DOMException('t', 'TimeoutError') })).toBe('timeout') // AI SDK 包了一层
         expect(classify({ statusCode: 400, message: 'prompt is too long: max_tokens_to_sample exceeded' })).toBe('overflow')
     })
 

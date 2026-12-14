@@ -68,7 +68,7 @@ flowchart TD
 request: {
     model: string,       // 模型名（核心只有模型，没有供应商）
     start: number,       // 请求发出的毫秒时间戳
-    first?: number,      // 首字耗时（毫秒）：start 到第一个正文 / 思考 / 工具调用片段；只有流式有
+    first?: number,      // 首字耗时（毫秒）：start 到第一个正文 / 思考 / 工具调用片段；只有流式有。等于最早那个 text-start / reasoning-start / tool-input-start 的时间戳 - start（文字工具模式扣住的正文除外：text-start 更晚）
     duration: number,    // 完整耗时（毫秒）
     usage?: { input?, output?, cacheRead?, cacheWrite? } // 只放供应商真报了的；一个都没报就没有 usage，不补 0
 }
@@ -311,12 +311,12 @@ flowchart TD
 | `request-start` | `model, start, attempt, compact?` | 一次模型请求真正发出（每次尝试一条，重试会再来一条）；`model` / `start` 和请求记录同义 |
 | `text-start` / `reasoning-start` | `start, compact?` | 一段正文 / 思考开始推送，`start` 是时间戳（只在流式时有） |
 | `text-delta` / `reasoning-delta` | `text, compact?` | 正文 / 思考片段 |
-| `text-end` / `reasoning-end` | `compact?` | 这一段推完：种类切换、开始写工具调用、或请求收尾时发；失败的尝试不补（`request-error` 就是收尾） |
+| `text-end` / `reasoning-end` | `end, compact?` | 这一段推完，`end` 是时间戳：种类切换、开始写工具调用、或请求收尾时发；失败的尝试不补（`request-error` 就是收尾） |
 | `request-end` | `usage, request, compact?` | 这次请求成功收尾：补齐的用量 + 请求记录（和写进 history 的 `request` 相同） |
 | `request-error` | `attempt, error: { kind, message, statusCode? }, retry?: { delay, maxTries? }, compact?` | 这次尝试失败（已先以 `role: 'error'` 记进 history 并发过 `message`，`error.message` 就是那条的正文；与上一条相同的错误不重复写入）；带 `retry` = 等 `delay` 毫秒后重试（`maxTries` 省略 = 不限），不带 = 放弃（最终失败，或上下文超长转去压缩） |
-| `tool-input-start` | `toolCallId, toolName` | 模型开始写一个工具调用（流式原生工具；供应商不分段推参数时没有） |
+| `tool-input-start` | `toolCallId, toolName, start` | 模型开始写一个工具调用，`start` 是时间戳（流式原生工具；供应商不分段推参数时没有） |
 | `tool-input-delta` | `toolCallId, delta` | 调用参数的原始文字片段，边写边推（JSON 可能还没写完） |
-| `tool-input-end` | `toolCallId` | 参数写完，紧接着是 `tool-call` |
+| `tool-input-end` | `toolCallId, end` | 参数写完，`end` 是时间戳，紧接着是 `tool-call` |
 | `before-ask` | `tokens, budget, compactThreshold, ratio, ratioSource, inject` | **会被等待**：每次向模型发请求之前（含超长压缩后的重发，不含 ask 内部重试和压缩请求）。`e.inject(文字或消息)` 把内容临时挂在这次请求上，不进 history。`ratioSource`：`'usage'` 学到的 / `'host'` 宿主给的 / `'default'` 默认值 |
 | `tool-call` | `call, deny` | **会被等待**：assistant 已写入 history，即将执行。不调用 `e.deny(原因?)` 就放行；原因作为拒绝结果交给模型。无效调用也会发这条（`call.invalid` 有值），但 `deny` 不生效、不会执行。`Agent.LLM.ask` 发出的同名事件带空操作 `deny()`，循环会再发一条带真正 `deny` 的 |
 | `tool-run` | `toolCallId, toolName` | **会被等待**：已放行，工具马上开始执行（宿主先做好准备）；被拒绝 / 无效的调用没有 |
