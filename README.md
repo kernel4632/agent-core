@@ -143,7 +143,7 @@ const agent = Agent.create({
 })
 
 const { reason, text, usage } = await agent.send('请向世界打个招呼', {
-    onEvent: event => { if (event.type === 'text') process.stdout.write(event.text) },
+    onEvent: event => { if (event.type === 'text-delta') process.stdout.write(event.text) },
 })
 ```
 
@@ -304,16 +304,19 @@ flowchart TD
     no --> st
 ```
 
-事件都是纯数据，宿主可以原样经 SSE 转给前端；每件真实发生的事恰好一条事件：
+事件都是纯数据，宿主可以原样经 SSE 转给前端；每件真实发生的事恰好一条事件。流式片段的名字和 AI SDK `fullStream` 一致（`text-delta`、`tool-input-end` 等）：
 
 | `type` | 字段 | 含义 |
 |------|------|------|
 | `request-start` | `model, start, attempt, compact?` | 一次模型请求真正发出（每次尝试一条，重试会再来一条）；`model` / `start` 和请求记录同义 |
-| `text` / `reasoning` | `text, compact?` | 正文 / 思考片段（只在流式时有） |
+| `text-start` / `reasoning-start` | `start, compact?` | 一段正文 / 思考开始推送，`start` 是时间戳（只在流式时有） |
+| `text-delta` / `reasoning-delta` | `text, compact?` | 正文 / 思考片段 |
+| `text-end` / `reasoning-end` | `compact?` | 这一段推完：种类切换、开始写工具调用、或请求收尾时发；失败的尝试不补（`request-error` 就是收尾） |
 | `request-end` | `usage, request, compact?` | 这次请求成功收尾：补齐的用量 + 请求记录（和写进 history 的 `request` 相同） |
 | `request-error` | `attempt, error: { kind, message, statusCode? }, retry?: { delay, maxTries? }, compact?` | 这次尝试失败（已先以 `role: 'error'` 记进 history 并发过 `message`，`error.message` 就是那条的正文；与上一条相同的错误不重复写入）；带 `retry` = 等 `delay` 毫秒后重试（`maxTries` 省略 = 不限），不带 = 放弃（最终失败，或上下文超长转去压缩） |
 | `tool-input-start` | `toolCallId, toolName` | 模型开始写一个工具调用（流式原生工具；供应商不分段推参数时没有） |
-| `tool-input` | `toolCallId, delta` | 调用参数的原始文字片段，边写边推（JSON 可能还没写完） |
+| `tool-input-delta` | `toolCallId, delta` | 调用参数的原始文字片段，边写边推（JSON 可能还没写完） |
+| `tool-input-end` | `toolCallId` | 参数写完，紧接着是 `tool-call` |
 | `before-ask` | `tokens, budget, compactThreshold, ratio, ratioSource, inject` | **会被等待**：每次向模型发请求之前（含超长压缩后的重发，不含 ask 内部重试和压缩请求）。`e.inject(文字或消息)` 把内容临时挂在这次请求上，不进 history。`ratioSource`：`'usage'` 学到的 / `'host'` 宿主给的 / `'default'` 默认值 |
 | `tool-call` | `call, deny` | **会被等待**：assistant 已写入 history，即将执行。不调用 `e.deny(原因?)` 就放行；原因作为拒绝结果交给模型。无效调用也会发这条（`call.invalid` 有值），但 `deny` 不生效、不会执行。`Agent.LLM.ask` 发出的同名事件带空操作 `deny()`，循环会再发一条带真正 `deny` 的 |
 | `tool-run` | `toolCallId, toolName` | **会被等待**：已放行，工具马上开始执行（宿主先做好准备）；被拒绝 / 无效的调用没有 |
@@ -329,7 +332,7 @@ flowchart TD
 前端据此只在真的有请求时显示请求条。重试是"失败的 `request-error`（带 `retry`）→ 等待 → 新的 `request-start`（`attempt + 1`）"；
 失败那次尝试里已经冒出来的片段和调用作废（不进 history），按 `request-error` 丢掉即可。
 
-**一次工具调用从生成到结果：** `before-ask`（可 `inject`）→ `request-start` → `tool-input-start` → `tool-input`…（模型边写参数边冒出来）→ `request-end`
+**一次工具调用从生成到结果：** `before-ask`（可 `inject`）→ `request-start` → `tool-input-start` → `tool-input-delta`…（模型边写参数边冒出来）→ `tool-input-end` → `request-end`
 → `message`（assistant 已写入）→ `tool-call`（可 `deny`；不调用就放行）→ `tool-run`（马上执行）→ `tool-output`… → `message`（tool 已写入）→ `tool-result` → 这一轮所有结果写完后 `step`。
 被拒绝的调用从 `tool-call` 直接到 `message` / `tool-result`（拒绝结果）；无效调用同样直接到 `message` / `tool-result`（"调用无效"）。
 有输入的 `send` 会先发一条用户消息的 `message`，再开始请求。
@@ -337,10 +340,10 @@ flowchart TD
 文字工具模式（`textTools`）下流式照常：调用块之外的正文边收边推，只有可能是调用块的那一段先扣住，确认不是调用再推出。
 
 **压缩也是流式的。** 压缩开始时先来一条 `compact-start`（一次压缩一条），之后压缩模型自己的请求事件
-（`request-start` / `reasoning` / `text` / `request-end` / `request-error`）都带 `compact: true`，宿主可以实时展示"正在压缩：模型在想什么、总结正文是什么"，
+（`request-start` / `reasoning-*` / `text-*` / `request-end` / `request-error`）都带 `compact: true`，宿主可以实时展示"正在压缩：模型在想什么、总结正文是什么"，
 又不会和正式回答混在一起。压缩成功后来一条 `compact-end`（含总结正文）；压缩失败则没有 `compact-end`，错误照常抛出。
 上下文超长时的顺序是：`message`（error）→ `request-error`（不带 `retry`）→ `compact-start` → 压缩请求 → `message`（compact）→ `compact-end` → 新的 `before-ask` → 新的 `request-start`。
-压缩请求的流式跟随主配置的 `stream`（默认流式）；非流式时没有 `text` / `reasoning` 片段，其余事件不变。想换更便宜的压缩模型，写自定义 `config.compact`，里面自己调 `Agent.LLM.ask`。
+压缩请求的流式跟随主配置的 `stream`（默认流式）；非流式时没有 `text-*` / `reasoning-*` 片段，其余事件不变。想换更便宜的压缩模型，写自定义 `config.compact`，里面自己调 `Agent.LLM.ask`。
 
 ### `agent.stop()`
 
@@ -357,7 +360,7 @@ flowchart TD
 不建实例直接问模型：传完整的 `{ model, baseURL, apiKey, protocol, system, messages, tools, textTools, reasoning, stream, includeUsage, cache, provider, maxTokens, output, retry, signal }`，
 返回 `{ text, reasoning, toolCalls, usage, request, output?, messages }`，流式与非流式形状一致。`usage` 五个字段缺的补 0 方便累加；`request` 是上文 ④ 的请求记录（loop 把它挂到写进 history 的消息上）。
 `reasoning` 是这次回复的思考全文（没有思考就是空串），`text` 是正文全文：流式时宿主可以拿它们核对推送过的片段有没有漏。
-`onEvent` 收到这次请求的 `request-start` / `text` / `reasoning` / `tool-input-start` / `tool-input` / `tool-call` / `request-end` / `request-error`（含重试）；这里的 `tool-call` 带空操作 `deny()`（循环里才会发出带真正 `deny` 的事件）。不执行工具，所以没有 `before-ask` 和 `tool-run` 之后的事件。`tools` 只要 `{ description, parameters }`，不会执行。
+`onEvent` 收到这次请求的 `request-start` / `text-*` / `reasoning-*` / `tool-input-*` / `tool-call` / `request-end` / `request-error`（含重试）；这里的 `tool-call` 带空操作 `deny()`（循环里才会发出带真正 `deny` 的事件）。不执行工具，所以没有 `before-ask` 和 `tool-run` 之后的事件。`tools` 只要 `{ description, parameters }`，不会执行。
 
 ### `Agent.Tool.load(paths)`
 

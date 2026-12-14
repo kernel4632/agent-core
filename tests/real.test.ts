@@ -46,7 +46,7 @@ const request = (m: Target, scenario: string, extra: Partial<AskRequest> = {}): 
 const config = (m: Target, scenario: string, extra: Partial<Config> = {}): Config => ({ ...base(m, scenario), requestTimeout: 400_000, retry: { maxTries: 1, baseDelay: 10 }, loop: { idleRounds: 1 }, ...extra })
 const user = (content: string) => [{ role: 'user' as const, content }]
 // 收集事件，返回按类型拼好的流式全文，用来和返回值逐字核对。
-const collect = (events: Event[] = []) => ({ events, onEvent: (event: Event) => void events.push(event), joined: (type: 'text' | 'reasoning') => events.map(one => (one.type === 'text' || one.type === 'reasoning') && one.type === type && !one.compact ? one.text : '').join('') })
+const collect = (events: Event[] = []) => ({ events, onEvent: (event: Event) => void events.push(event), joined: (type: 'text' | 'reasoning') => events.map(one => (one.type === 'text-delta' || one.type === 'reasoning-delta') && one.type === `${type}-delta` && !one.compact ? one.text : '').join('') })
 const usageOK = (usage: { inputTokens: number; outputTokens: number }) => expect([usage.inputTokens > 0, usage.outputTokens > 0]).toEqual([true, true])
 const kindOf = (promise: Promise<unknown>) => promise.then(() => 'resolved', (error: any) => error?.kind ?? String(error))
 // 写进 history 的形状：每个块的类型 + providerOptions 里的键（签名、itemId 等回传要用的信息），用来比流式和非流式。

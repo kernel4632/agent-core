@@ -169,11 +169,11 @@ describe('工具执行', () => {
         const types: string[] = []
         const events: any[] = []
         let text = ''
-        const answer = await Agent.create({ model, tools: dir, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text') text += event.text } })
+        const answer = await Agent.create({ model, tools: dir, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text-delta') text += event.text } })
         const first = types.slice(0, types.indexOf('step') + 1)
         // 流式片段仍在请求进行中冒出；tool-call 等 assistant 写入后再发（带 deny）；放行后 tool-run 马上执行
-        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input', 'tool-input', 'request-end', 'message', 'tool-call', 'tool-run', 'message', 'tool-result', 'step'])
-        expect(events.filter(event => event.type === 'tool-input').map(event => event.delta).join('')).toBe('{"x":1}')
+        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input-delta', 'tool-input-delta', 'tool-input-end', 'request-end', 'message', 'tool-call', 'tool-run', 'message', 'tool-result', 'step'])
+        expect(events.filter(event => event.type === 'tool-input-delta').map(event => event.delta).join('')).toBe('{"x":1}')
         expect(events.find(event => event.type === 'tool-call').call).toEqual({ toolCallId: 'c1', toolName: 'a', input: { x: 1 } })
         expect(events.find(event => event.type === 'tool-run')).toEqual({ type: 'tool-run', toolCallId: 'c1', toolName: 'a' })
         expect(types.filter(type => type === 'request-start')).toHaveLength(2)
@@ -319,8 +319,11 @@ describe('压缩与估算', () => {
         const inner = events.slice(1, end + 1)
         expect(inner.every(event => event.compact === true)).toBe(true)
         expect(inner[0]).toMatchObject({ type: 'request-start', attempt: 1, compact: true })
-        expect(inner.filter(event => event.type === 'reasoning').map(event => event.text).join('')).toBe('想想')
-        expect(inner.filter(event => event.type === 'text').map(event => event.text).join('')).toBe('总结')
+        expect(inner.filter(event => event.type === 'reasoning-delta').map(event => event.text).join('')).toBe('想想')
+        expect(inner.filter(event => event.type === 'text-delta').map(event => event.text).join('')).toBe('总结')
+        // 边界：每段 -start（带时间戳）→ -delta… → -end，换种类先收尾上一段（#45）
+        expect(inner.map(event => event.type).filter((type, i, all) => type !== all[i - 1])).toEqual(['request-start', 'reasoning-start', 'reasoning-delta', 'reasoning-end', 'text-start', 'text-delta', 'text-end', 'request-end'])
+        expect(typeof inner.find(event => event.type === 'text-start').start).toBe('number')
         expect(inner.at(-1).type).toBe('request-end')
         expect(events[end + 1]).toMatchObject({ type: 'message', message: { role: 'compact', content: '总结' } })
         expect(events[end + 1].message.id).toBe(agent.history.at(-1)!.id)
@@ -404,7 +407,7 @@ describe('Agent.LLM.ask', () => {
         const plain = await Agent.LLM.ask({ model: script([{ reasoning: '先想想', text: '答' }]).model, messages, stream: false })
         expect(plain).toMatchObject({ text: '答', reasoning: '先想想' })
         let streamed = ''
-        const live = await Agent.LLM.ask({ model: script([{ reasoning: '边想边说', text: '答' }]).model, messages }, chunk => { if (chunk.type === 'reasoning') streamed += chunk.text })
+        const live = await Agent.LLM.ask({ model: script([{ reasoning: '边想边说', text: '答' }]).model, messages }, chunk => { if (chunk.type === 'reasoning-delta') streamed += chunk.text })
         expect(live.reasoning).toBe('边想边说')
         expect(live.reasoning).toBe(streamed)
         expect((await Agent.LLM.ask({ model: script([{ text: '没想' }]).model, messages })).reasoning).toBe('')
@@ -525,7 +528,7 @@ describe('回调与诊断', () => {
         const { model } = script([{ text: '我来算<tool_call>{"name": "add", "arguments": {"x": 41}}</tool_call>' }, { text: '答案 <b>42</b>' }], 'plain-chat')
         const agent = Agent.create({ model, tools: dir, textTools: true, loop: { idleRounds: 1 } })
         let text = ''
-        await agent.send('41+1', { onEvent: event => { if (event.type === 'text') text += event.text } })
+        await agent.send('41+1', { onEvent: event => { if (event.type === 'text-delta') text += event.text } })
         expect(text).toBe('我来算答案 <b>42</b>')
         expect(results(agent.history)[0].output.value).toBe(42)
     })

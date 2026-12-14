@@ -4,16 +4,15 @@ ask：对 AI SDK 的薄封装，"统一请求数据 → 统一结果"，协议�
 调用示例（不需要 Agent 实例）：
     const { text, toolCalls, usage, output } = await Agent.LLM.ask(
         { model: 'gpt-4o', baseURL, apiKey, protocol: 'chat', messages, tools, textTools: false, retry: { maxTries: 3 } },
-        event => { if (event.type === 'text') process.stdout.write(event.text) },
+        event => { if (event.type === 'text-delta') process.stdout.write(event.text) },
     )
-
 一次 ask 做的事：
 1. configure(request) 翻译成 AI SDK 参数；reasoning 不是 'send'（默认 'strip'，与旧版一致）时先摘掉 messages 里的思考块；
 2. textTools 为 true：describe 把工具说明写进 system、render 把历史工具消息改写成文字，不发原生 tools；
    否则把 tools 描述表转成 AI SDK 的工具定义（只有 schema，没有 execute——执行在 loop 里做）；
 3. 用 retry 包住真正的请求：每次尝试真正发出时发 request-start，成功发 request-end，失败发 request-error（重试的带 retry）；
-   stream 时走 streamText，把 AI SDK 事件简化成 text / reasoning / tool-input-start / tool-input / tool-call 事件交给 onEvent，
-   有什么推什么；否则走 generateText。两条路径产出完全相同的 Reply；
+   stream 时走 streamText，把 AI SDK 事件转成同名的 text-* / reasoning-* / tool-input-* / tool-call 事件交给 onEvent，
+   有什么推什么；正文 / 思考的 -start / -end 按 core 真正推出去的片段来发（切换种类、出调用或收尾时先 -end）；否则走 generateText。两条路径产出完全相同的 Reply；
    textTools 模式下正文照样流式推送，只扣住"可能是调用"的那一段（<tool_call>、注册过的工具名标签、``` 代码块），
    等它闭合后用 parse 判断：是调用就不推，不是就整段补推；模型编造的 <tool_result> 及其后面都不推；
 4. textTools 为 true 时用 parse 从文字里解析出调用；AI SDK 标记为不合法的原生调用（参数解析失败、不符合 schema、工具不存在）
@@ -39,7 +38,7 @@ import { classify, explain, tell } from '../utils/errors.ts'
 ask：按文件头的五步问一次模型，返回 Reply。
 
 - onEvent 收到每次尝试的 request-start 和收尾（request-end / request-error），以及每个调用一条 tool-call；
-  text / reasoning 片段只在 stream 为 true 时有，tool-input-start / tool-input 只在流式原生工具时有；
+  text-* / reasoning-* 只在 stream 为 true 时有，tool-input-* 只在流式原生工具时有；失败的尝试不补 -end（request-error 就是收尾）；
   onEvent 是宿主代码，同步抛错或异步拒绝都被吞掉（utils/errors.tell），不等它、不打断请求；
   文字工具模式下 text 片段拼起来和最终 text 只差空白整理（parse 会收拾删掉调用后留下的空行）；
 - 返回值里的 text / reasoning 是正文 / 思考全文（没有思考就是空串），流式时宿主可以拿它们核对推送过的片段；
@@ -90,13 +89,16 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
                 return { text: done.text, reasoning, toolCalls: done.toolCalls, usage: done.usage, messages: done.responseMessages, output: call.output && !done.toolCalls.length ? done.output : undefined, start, duration: Date.now() - start }
             }
             const running = streamText(call)
+            let open: 'text' | 'reasoning' | null = null                         // 正在推的段：种类一换（或出调用、收尾）先发上一段 -end，新一段先发带时间戳的 -start。
+            const close = () => { if (open) emit({ type: `${open}-end` }); open = null }
+            const piece = (kind: 'text' | 'reasoning', text: string) => { if (open !== kind) { close(); open = kind; emit({ type: `${kind}-start`, start: Date.now() }) } emit({ type: `${kind}-delta`, text }) }
             // 文字工具模式的流式：all 是到目前为止的全部正文，sent 是已经推送或确认跳过的字符数。
             let all = '', sent = 0
             const flush = (done: boolean) => {
                 while (spec && sent < all.length) {
                     const rest = all.slice(sent)
                     const hold = rest.search(/[<`]/)                      // 只有 < 和 ` 可能开始一个调用。
-                    if (hold !== 0) { const free = hold < 0 ? rest : rest.slice(0, hold); emit({ type: 'text', text: free }); sent += free.length; continue }
+                    if (hold !== 0) { const free = hold < 0 ? rest : rest.slice(0, hold); piece('text', free); sent += free.length; continue }
                     if (rest.startsWith('<tool_result')) return           // 模型编造的工具结果：从这里往后都不推（parse 也会丢掉）。
                     const fence = rest[0] === '`'
                     const name = fence ? '' : /^<([\w.-]*)/.exec(rest)![1]!
@@ -105,16 +107,16 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
                     const possible = fence ? (rest.length < 3 ? '```'.startsWith(rest) : rest.startsWith('```'))
                         : next === undefined ? ['tool_call', 'tool_result', ...spec.names].some(one => one.startsWith(name))
                         : next === '>' && (name === 'tool_call' || spec.names.includes(name))
-                    if (!possible) { emit({ type: 'text', text: rest[0]! }); sent += 1; continue }
+                    if (!possible) { piece('text', rest[0]!); sent += 1; continue }
                     const close = fence ? rest.indexOf('```', 3) : rest.indexOf(`</${name}>`)
                     if (close >= 0) {                                     // 块已闭合：是调用就跳过，不是就整段补推。
                         const block = rest.slice(0, close + (fence ? 3 : name.length + 3))
-                        if (!parse(block, spec).calls.length) emit({ type: 'text', text: block })
+                        if (!parse(block, spec).calls.length) piece('text', block)
                         sent += block.length
                         continue
                     }
                     if (!done) return                                     // 还没闭合：等后面的片段。
-                    if (!parse(rest, spec).calls.length) emit({ type: 'text', text: rest }) // 到结尾也没闭合：不是调用就补推。
+                    if (!parse(rest, spec).calls.length) piece('text', rest) // 到结尾也没闭合：不是调用就补推。
                     sent = all.length
                 }
             }
@@ -127,15 +129,16 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             let first: number | undefined                                         // 首字：第一个正文 / 思考 / 工具调用片段到达的耗时
             for await (const event of running.fullStream as AsyncIterable<any>) {
                 if (first === undefined && /^(text-delta|reasoning-delta|tool-input-start|tool-call)$/.test(event.type)) first = Date.now() - start
-                if (event.type === 'text-delta') { parts.push(event.text); if (spec) { all += event.text; flush(false) } else emit({ type: 'text', text: event.text }) }
-                else if (event.type === 'reasoning-delta') { thoughts.push(event.text); emit({ type: 'reasoning', text: event.text }) }
-                else if (event.type === 'tool-input-start' && !spec) emit({ type: 'tool-input-start', toolCallId: event.id, toolName: event.toolName })
-                else if (event.type === 'tool-input-delta' && !spec) emit({ type: 'tool-input', toolCallId: event.id, delta: event.delta })
-                else if (event.type === 'tool-call' && !spec) emit({ type: 'tool-call', call: { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input, ...(event.invalid ? { invalid: event.error?.message || '参数无法解析，或这个工具不存在' } : {}) }, deny() {} })
+                if (event.type === 'text-delta') { parts.push(event.text); if (spec) { all += event.text; flush(false) } else piece('text', event.text) }
+                else if (event.type === 'reasoning-delta') { thoughts.push(event.text); piece('reasoning', event.text) }
+                else if (event.type === 'tool-input-start' && !spec) { close(); emit({ type: 'tool-input-start', toolCallId: event.id, toolName: event.toolName }) }
+                else if (event.type === 'tool-input-delta' && !spec) emit({ type: 'tool-input-delta', toolCallId: event.id, delta: event.delta })
+                else if (event.type === 'tool-input-end' && !spec) emit({ type: 'tool-input-end', toolCallId: event.id })
+                else if (event.type === 'tool-call' && !spec) { close(); emit({ type: 'tool-call', call: { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input, ...(event.invalid ? { invalid: event.error?.message || '参数无法解析，或这个工具不存在' } : {}) }, deny() {} }) }
                 else if (event.type === 'error') failure = event.error            // 供应商自己报的错是一个事件，不接住会被当成正常回答。
             }
             if (failure) throw failure                                            // 带着 statusCode 等字段先抛，别被换成丢了字段的二次错误。
-            flush(true)                                                           // 文字工具模式：把扣着、最后证明不是调用的正文补推。
+            flush(true); close()                                                  // 文字工具模式：把扣着、最后证明不是调用的正文补推；再收尾最后一段。
             if (await running.finishReason === 'error') throw new Error('模型请求失败：供应商返回了错误但没有给出原因')
             const toolCalls = await running.toolCalls
             // 正文 / 思考全文就是推送过的片段拼起来（AI SDK 的 text / reasoningText 也是这样拼的），宿主拿它逐字核对。

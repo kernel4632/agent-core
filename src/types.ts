@@ -232,10 +232,11 @@ export interface RequestError { kind: ErrorKind; message: string; statusCode?: n
 
 /*
 事件：核心发生的每一件事恰好一条，按 type 区分。数据字段可以原样经 SSE 转发；tool-call.deny / before-ask.inject 是给宿主作答的方法，不会被序列化。
-一次模型请求（每次尝试）：request-start →（text / reasoning / tool-input-start / tool-input 流式片段、tool-call）→ request-end 或 request-error，必有一个收尾；
+一次模型请求（每次尝试）：request-start →（text-* / reasoning-* / tool-input-* 流式片段、tool-call）→ request-end 或 request-error，必有一个收尾；
+名字和 AI SDK fullStream 一致；正文 / 思考每段是 -start → -delta… → -end，失败的尝试不补 -end；
 失败的尝试里已经冒出来的片段和调用作废（不会写进 history），宿主按 request-error 丢掉即可。
 每追加一条 history（用户输入、模型回复、工具结果、错误记录、压缩总结）就发一条会被等待的 message，带真实 id 的完整消息；重复的 error 不追加也不发。
-一次工具调用：tool-input-start → tool-input…（模型边写参数边推，供应商不分段时没有）→ request-end → message
+一次工具调用：tool-input-start → tool-input-delta…（供应商不分段时没有）→ tool-input-end → request-end → message
 → tool-call（会被等待，带 deny；不调用就放行）→ tool-run（马上执行；拒绝 / 无效的调用没有）→ tool-output… → tool-result。
 request-error 带 retry 表示等 delay 毫秒后重试（接着是新的 request-start），不带就是这次请求放弃了
 （最终失败、或上下文超长转去压缩）。用户 stop() 不发 request-error（那是操作，不是故障）。
@@ -243,12 +244,14 @@ request-error 带 retry 表示等 delay 毫秒后重试（接着是新的 reques
 */
 export type Event =
     | { type: 'request-start'; model: string; start: number; attempt: number; compact?: true }   // 请求真正发出：模型名、开始时间（同 RequestRecord）、第几次尝试
-    | { type: 'text'; text: string; compact?: true }                                              // 正文片段（只在流式时有）
-    | { type: 'reasoning'; text: string; compact?: true }                                         // 思考片段（只在流式时有）
+    | { type: 'text-start' | 'reasoning-start'; start: number; compact?: true }                   // 一段正文 / 思考开始推送：时间戳（只在流式时有）
+    | { type: 'text-delta' | 'reasoning-delta'; text: string; compact?: true }                    // 正文 / 思考片段
+    | { type: 'text-end' | 'reasoning-end'; compact?: true }                                      // 这一段推完了
     | { type: 'request-end'; usage: Usage; request: RequestRecord; compact?: true }               // 请求成功收尾：补齐的用量 + 请求记录
     | { type: 'request-error'; attempt: number; error: RequestError; retry?: { delay: number; maxTries?: number }; compact?: true } // 这次尝试失败；maxTries 省略 = 不限
     | { type: 'tool-input-start'; toolCallId: string; toolName: string }                          // 模型开始写一个工具调用（只在流式原生工具时有）
-    | { type: 'tool-input'; toolCallId: string; delta: string }                                   // 调用参数的原始文字片段（JSON 还没写完）
+    | { type: 'tool-input-delta'; toolCallId: string; delta: string }                             // 调用参数的原始文字片段（JSON 还没写完）
+    | { type: 'tool-input-end'; toolCallId: string }                                              // 参数写完（紧接着是 tool-call）
     | { type: 'before-ask' } & Omit<BeforeAskEvent, 'type'>                                       // 会被等待：即将问模型，可 inject
     | ToolCallEvent                                                                               // 会被等待：调用已写入 history，可 deny
     | { type: 'tool-run'; toolCallId: string; toolName: string }                                  // 会被等待：已放行，工具马上开始执行
