@@ -4,7 +4,6 @@ loop：唯一的编排者，也是整个项目里唯一写 history 的地方。�
 调用示例（只在 agent.ts 里）：
     const answer = await run(state, callbacks)              // send：跑到结束，返回 { reason, text, steps, usage, output }
 压缩本身在同目录的 compact.ts（agent.compact() 直接用它）；这里只决定"何时压"。
-
 run 的一轮（循环直到 decide 说结束，不设最大轮数）：
 1. 现读工具：agent.tools 里的每个工具对象过一遍 tools/shape.verify，拿到这一刻的快照（getter 也在这时读，文件改了就是新值），
    不合格的（含坏工具文件）和重名的跳过并发 warning（同一条只警告一次），合成工具描述表；每次尝试发给模型前再读一次；
@@ -21,8 +20,7 @@ run 的一轮（循环直到 decide 说结束，不设最大轮数）：
 
 每个出口（正常结束、stop()、出错）都会用 history.unanswered 给悬空的调用补一条"已取消"结果，保证 history 不坏。
 stop() 时 state.internal.controller 被 abort：ask 抛 kind 'aborted'，run 补完结果后以 cancelled() 拒绝。
-导入：同目录 decide、compact；context/build；model/ask；tools/shape（verify）、tools/run；
-history；utils/tokens、utils/errors。全部是向下或同目录，从不导入 agent。
+导入：同目录 decide、compact；context/build；model/ask；tools/shape、tools/run；history；utils。从不导入 agent。
 */
 
 import type { JSONSchema7, ModelMessage } from 'ai'
@@ -161,19 +159,21 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
 
             // --- 6. 对每个调用发 tool-call（带 deny，会被等待）；不调用 deny 就放行。stop() 一到就不再等。---
             const denied = new Map<string, string>()
-            await Promise.all(reply.toolCalls.map(async call => {
+            const server = new Set(reply.messages.flatMap(message => message.role === 'assistant' && Array.isArray(message.content) ? (message.content as Record<string, any>[]).filter(part => part.type === 'tool-call' && part.providerExecuted).map(part => part.toolCallId as string) : [])) // 服务端已执行的调用不本地执行。
+            const calls = reply.toolCalls.filter(call => !server.has(call.toolCallId))
+            await Promise.all(calls.map(async call => {
                 const event = { type: 'tool-call' as const, call, deny(reason?: string) { if (call.invalid === undefined) denied.set(call.toolCallId, reason?.trim() || '工具执行被用户拒绝') } }
                 if (call.invalid !== undefined || signal.aborted) { await emit(event); return }
                 let stop = () => {}
                 const abort = new Promise<void>(resolve => { stop = () => resolve(); signal.addEventListener('abort', stop, { once: true }) })
                 try { await Promise.race([emit(event), abort]) } finally { signal.removeEventListener('abort', stop) }
             }))
-            const allowed = reply.toolCalls.filter(call => call.invalid === undefined && !signal.aborted && !denied.has(call.toolCallId))
+            const allowed = calls.filter(call => call.invalid === undefined && !signal.aborted && !denied.has(call.toolCallId))
             await Promise.all(allowed.map(call => emit({ type: 'tool-run', toolCallId: call.toolCallId, toolName: call.toolName })))
             const ran = await execute(allowed, tools, { signal, limit: state.config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }) })
 
             // --- 7. 结果按调用顺序写回（被拒绝的写拒绝结果，被打断的写"已取消"）---
-            const results: ToolResult[] = reply.toolCalls.map(call => allowed.includes(call)
+            const results: ToolResult[] = calls.map(call => allowed.includes(call)
                 ? ran[allowed.indexOf(call)]!
                 : call.invalid !== undefined ? { ...call, output: { type: 'error-text' as const, value: `工具调用无效：${call.invalid}` }, error: call.invalid }
                 : signal.aborted ? { ...call, output: { type: 'error-text' as const, value: '工具执行已取消' }, error: '工具执行已取消', cancelled: true }

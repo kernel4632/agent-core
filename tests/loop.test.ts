@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import { APICallError } from 'ai'
 import { Agent } from '../index.ts'
 import type { Message, Tool } from '../index.ts'
+import { MockLanguageModelV4 } from 'ai/test'
 import { script, tools, tool, toolNames } from './helpers.ts'
 
 // history 里所有工具结果，按出现顺序。
@@ -636,3 +637,42 @@ describe('请求记录挂在消息上', () => {
         expect(JSON.stringify(calls[1].prompt)).toContain('总结')               // 总结照样折进了上下文
     })
 })
+
+describe('思考时间和服务器工具', () => {
+    test('流式时思考块带上相对这次请求的 start / end，非流式不写', async () => {
+        const live = Agent.create({ model: script([{ reasoning: '想想', text: '答' }]).model })
+        await live.send('hi')
+        const thought = (live.history.find(message => message.role === 'assistant')!.content as any[]).find(part => part.type === 'reasoning')
+        expect(typeof thought.start).toBe('number')
+        expect(thought.end).toBeGreaterThanOrEqual(thought.start)
+        const plain = Agent.create({ model: script([{ reasoning: '想想', text: '答' }]).model, stream: false })
+        await plain.send('hi')
+        const quiet = (plain.history.find(message => message.role === 'assistant')!.content as any[]).find(part => part.type === 'reasoning')
+        expect('start' in quiet).toBe(false)
+        expect('end' in quiet).toBe(false)
+    })
+
+    test('assistant 里带 providerExecuted 的调用不本地执行，也不再写一条本地结果', async () => {
+        let n = 0
+        const model = new MockLanguageModelV4({
+            doGenerate: async () => {
+                n += 1
+                const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } }
+                if (n === 1) return { content: [
+                    { type: 'tool-call', toolCallId: 'srv', toolName: 'add', input: '{"x":1}', providerExecuted: true },
+                    { type: 'tool-result', toolCallId: 'srv', toolName: 'add', result: { q: 'x' } },
+                    { type: 'tool-call', toolCallId: 'loc', toolName: 'add', input: '{"x":1}' },
+                ], finishReason: { unified: 'tool-calls', raw: undefined }, usage, warnings: [] } as any
+                return { content: [{ type: 'text', text: '完' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] } as any
+            },
+        })
+        const dir = await tools({ 'add.ts': tool('add', 'return "本地加"') })
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
+        await agent.send('hi')
+        const local = results(agent.history)
+        expect(local.map(part => part.toolCallId)).toEqual(['loc'])
+        expect(JSON.stringify(agent.history)).toContain('"providerExecuted":true')
+        expect(agent.history.some(message => message.role === 'assistant' && (message.content as any[]).some(part => part.type === 'tool-result' && part.toolCallId === 'srv'))).toBe(true)
+    })
+})
+

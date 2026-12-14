@@ -12,9 +12,9 @@ build：每一笔请求（含重试）都从当前状态现拼一次上下文，
    一轮是一条 user，或一次 assistant 连同它的全部工具结果。整轮保留或整轮丢掉；
 3. system = config.system + 最新总结（折进 system，不作为单独消息——实测单独的 user 总结成功率从 6/6 掉到 1/6）；
 4. 顺序：开场 head 轮 → 总结之前最近 beforeSummary 轮 → 总结之后的全部原文。开场和后面之间省略了内容时，中间插入上下文标记；没留开场且第一条不是 user 时，标记放在最前面；
-5. 只发模型认得的消息：去掉 id、请求记录 request、role:'error'、旧的 compact；system / 不认识的 role / 没有 content 的消息跳过并发 warning 事件提醒一次；
-   工具结果按 toolCallId 紧跟在发起它的 assistant 后面（宿主乱序拼接、按 id 恢复的历史也能发），没配对的调用 / 结果去掉；
-   思考块按 config.reasoning 处理：'strip'（默认）摘掉，'send' 原样发回；
+5. 交给 AI SDK 前只去掉我们自己的角色：role:'compact' 已折进 system，role:'error' 不发；system / 不认识的 role / 没有 content 的消息跳过并发 warning 事件提醒一次；
+   id、request、思考块上的 start / end 留给 AI SDK 自己过滤。工具消息留在原来的位置，不删没有单独 tool 结果的调用；
+   思考块是否回传由 ask 按 config.reasoning 处理：'strip'（默认）摘掉，'send' 原样发回；
 6. 内容块（用户消息和工具结果里的都算，工具结果不管存成 content / json / 裸媒体块）统一成 AI SDK v7 的形状：旧 image / audio / video / file-data / file-url 转成 file，
    字符串网址 / data URL 包成 URL 对象（history 存成 JSON 再读回来，URL 就成了字符串），裸数据补上 { type:'data' } 标签；
    config.media 没开的类型换成一句占位文字——不报错、不丢消息、不改 history；
@@ -132,27 +132,20 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
         return blocks ? { ...part, output: { ...blocks, value: blocks.value.map(prepare) } } : part
     }
 
-    // --- 5：只发模型认得的消息；工具结果按 toolCallId 跟在它的调用后面 ---
-    const results = new Map<string, Record<string, any>>()                      // toolCallId → 结果块；孤儿结果没有调用来领，自然不发。
-    for (const message of selected) if (message.role === 'tool' && Array.isArray(message.content)) for (const part of message.content as Record<string, any>[]) {
-        if (part.type === 'tool-result') results.set(part.toolCallId, part)
-    }
+    // --- 5：交给 AI SDK 前只去掉我们自己的角色。compact 已折进 system，error 只给宿主看。
+    // id、request、思考块上的 start / end 由 AI SDK 自己丢掉，这里不删。
+    // 工具结果留在 history 原来的位置：本地结果在 tool 消息里，服务端结果在 assistant 里。
+    // 思考是否回传仍由 ask 按 config.reasoning 处理，默认不发。
     const messages: ModelMessage[] = []
     for (const message of selected) {
         const role = message.role as string
-        if (role === 'compact' || role === 'error' || role === 'tool') continue    // 总结已折进 system；失败记录永远不发；工具结果跟着调用发。
-        if (role !== 'user' && role !== 'assistant') { warn(`role:${message.id}`, `history 里的消息 ${message.id} 的 role 是 ${JSON.stringify(role)}，已跳过：只有 user / assistant / tool 会发给模型${role === 'system' ? '（系统提示请写在 config.system）' : ''}`); continue }
+        if (role === 'compact' || role === 'error') continue
+        if (role !== 'user' && role !== 'assistant' && role !== 'tool') { warn(`role:${message.id}`, `history 里的消息 ${message.id} 的 role 是 ${JSON.stringify(role)}，已跳过：只有 user / assistant / tool 会发给模型${role === 'system' ? '（系统提示请写在 config.system）' : ''}`); continue }
         if (message.content == null) { warn(`empty:${message.id}`, `history 里的消息 ${message.id} 没有 content，已跳过`); continue }
-        const { id: _id, request: _request, ...rest } = message as Message & { id: string; request?: unknown } // 去掉 id 和请求记录，其余字段原样（providerOptions 等）。
-        if (typeof rest.content !== 'object') { messages.push(rest as ModelMessage); continue } // 字符串：没有媒体，原样。
-        const content = (Array.isArray(rest.content) ? rest.content as Record<string, any>[] : [rest.content as Record<string, any>]).flatMap(part => { // 单个块的 content 也当数组处理。
-            if (part.type === 'reasoning' && config.reasoning !== 'send') return []  // 思考默认不回传：多数接口不收、还占预算；要求回传的供应商设 'send'。
-            if (part.type === 'tool-call' && !results.has(part.toolCallId)) return [] // 没有结果的调用：发出去必然 400。
-            return [prepare(part)]
-        })
-        if (content.length) messages.push({ ...rest, content } as ModelMessage)    // 被摘空的消息整条丢掉。
-        const answers = content.filter(part => part.type === 'tool-call').map(part => results.get(part.toolCallId)!)
-        if (answers.length) messages.push({ role: 'tool', content: answers.map(answer) } as ModelMessage)
+        if (typeof message.content !== 'object') { messages.push(message as ModelMessage); continue }
+        const parts = (Array.isArray(message.content) ? message.content : [message.content]) as Record<string, any>[]
+        const content = parts.map(part => role === 'tool' && part.type === 'tool-result' ? answer(part) : prepare(part))
+        messages.push({ ...message, content } as unknown as ModelMessage)
     }
     // 没留开场时，标记只在第一条不是 user 时留下，避免连续两条 user，也避免开头是 assistant。
     if (at >= 0 && messages[0]?.role === 'user' && messages[0].content === '【上下文标记，不是用户的新要求】此处之前若有省略的经过，以系统说明里的压缩记录为准。以下是保留的原文。' && messages[1]?.role === 'user') messages.shift()

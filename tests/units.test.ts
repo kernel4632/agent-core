@@ -36,14 +36,15 @@ const withSummary = (n: number, size = 10) => {
 const texts = (messages: any[]) => messages.map(message => typeof message.content === 'string' ? message.content.slice(0, 3) : message.content[0].text.slice(0, 3))
 
 describe('context/build', () => {
-    test('默认：开场不留、总结前留 10 轮、总结后全部；总结折进 system；id / error 被去掉', () => {
+    test('默认：开场不留、总结前留 10 轮、总结后全部；总结折进 system；compact / error 被去掉，id 留给 AI SDK 过滤', () => {
         const history = withSummary(12)
         history.push({ id: 'e', role: 'error', content: '宿主记录' })
         const built = build(stateOf(history), {})
         expect(built.system).toContain('总结正文')
         expect(texts(built.messages)[0]).toBe('问8字')                       // 24 轮里留最近 10 轮，从第 8 问开始
         expect(texts(built.messages).at(-1)).toBe('新问题')
-        expect(built.messages.every((message: any) => !('id' in message))).toBe(true)
+        expect(built.messages.every((message: any) => 'id' in message)).toBe(true)
+        expect(built.messages.some((message: any) => message.role === 'compact' || message.role === 'error')).toBe(false)
         expect(JSON.stringify(built.messages)).not.toContain('宿主记录')
     })
 
@@ -109,17 +110,14 @@ describe('context/build', () => {
         expect(JSON.stringify(built.messages)).not.toContain('上下文标记')
     })
 
-    test('思考块：默认 strip 摘掉（被摘空的消息整条丢），reasoning: send 原样发回', () => {
+    test('思考块：build 不摘思考，是否回传由 ask 处理', () => {
         const history: Message[] = [
             { id: 'u', role: 'user', content: '问' },
             { id: 'a', role: 'assistant', content: [{ type: 'reasoning', text: '想法' }, { type: 'text', text: '答' }] },
             { id: 'b', role: 'assistant', content: [{ type: 'reasoning', text: '只有想法' }] },
         ]
-        expect(JSON.stringify(build(stateOf(history), {}).messages)).not.toContain('想法')
-        expect(build(stateOf(history), {}).messages).toHaveLength(2)
-        const sent = build(stateOf(history, { reasoning: 'send' }), {}).messages
-        expect(sent).toHaveLength(3)
-        expect(JSON.stringify(sent)).toContain('只有想法')
+        expect(JSON.stringify(build(stateOf(history), {}).messages)).toContain('想法')
+        expect(build(stateOf(history), {}).messages).toHaveLength(3)
     })
 
     test('媒体：没开的类型换成占位文字（不报错、不改 history），开了的统一成 v7 file；工具结果里的媒体同样处理', () => {
@@ -173,7 +171,7 @@ describe('context/build', () => {
         expect(sent.media).toBe(1)
     })
 
-    test('发不出去的消息跳过并只提醒一次；乱序的工具结果按 toolCallId 跟回它的调用后面', () => {
+    test('发不出去的消息跳过并只提醒一次；工具结果留在 history 原来的位置', () => {
         const history: Message[] = [
             { id: 'u', role: 'user', content: '问' },
             { id: 's', role: 'system', content: '旧系统提示' } as any,
@@ -190,9 +188,24 @@ describe('context/build', () => {
         build(state, {}, event => { if (event.type === 'warning') warnings.push(event.message) }) // 第二轮不再重复提醒
         expect(warnings).toHaveLength(2)
         expect(warnings[0]).toContain('config.system')
-        expect(built.messages.map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant'])
-        expect((built.messages[2]!.content as any[]).map(part => part.toolCallId)).toEqual(['x', 'y'])
-        expect(JSON.stringify(built.messages)).not.toContain('"Z"')
+        expect(built.messages.map(message => message.role)).toEqual(['user', 'assistant', 'assistant', 'tool', 'tool', 'tool'])
+        expect(built.messages.filter(message => message.role === 'tool').flatMap(message => (message.content as any[]).map(part => part.toolCallId))).toEqual(['y', 'x', 'z'])
+    })
+
+    test('服务端工具的调用和写在 assistant 里的结果都留着，不因为没有单独的 tool 消息被删', () => {
+        const history: Message[] = [
+            { id: 'u', role: 'user', content: '问' },
+            { id: 'a', role: 'assistant', request: { model: 'm', start: 1, duration: 2 }, content: [
+                { type: 'reasoning', text: '想', start: 3, end: 8 },
+                { type: 'tool-call', toolCallId: 'srv', toolName: 'web_search', input: {}, providerExecuted: true },
+                { type: 'tool-result', toolCallId: 'srv', toolName: 'web_search', output: { type: 'json', value: { q: 'x' } } },
+            ] } as any,
+        ]
+        const sent = JSON.stringify(build(stateOf(history), {}).messages)
+        expect(sent).toContain('srv')
+        expect(sent).toContain('providerExecuted')
+        expect(sent).toContain('"start":3')
+        expect(sent).toContain('"request"')
     })
 
     test('超过 maxContextTokens × compactThreshold 时 over 为 true', () => {
@@ -223,6 +236,11 @@ describe('history', () => {
         ]
         expect(turns(history).map(turn => turn.length)).toEqual([1, 1, 2])
         expect(unanswered(history).map(call => call.toolCallId)).toEqual(['y'])
+        const server: Message[] = [{ id: 'a', role: 'assistant', content: [
+            { type: 'tool-call', toolCallId: 'srv', toolName: 'web_search', input: {}, providerExecuted: true },
+            { type: 'tool-result', toolCallId: 'srv', toolName: 'web_search', output: { type: 'json', value: {} } },
+        ] } as any]
+        expect(unanswered(server)).toEqual([])
     })
 })
 

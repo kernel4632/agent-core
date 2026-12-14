@@ -154,6 +154,8 @@ export function unanswered(history: Message[]): { toolCallId: string; toolName: 
         for (const part of message.content as Record<string, any>[]) {
             if (message.role === 'assistant' && part.type === 'tool-call') calls.set(part.toolCallId, { toolCallId: part.toolCallId, toolName: part.toolName, input: part.input })
             if (message.role === 'tool' && part.type === 'tool-result') answered.add(part.toolCallId)
+            if (message.role === 'assistant' && part.type === 'tool-result') answered.add(part.toolCallId) // 服务端工具的结果在 assistant 里。
+            if (message.role === 'assistant' && part.type === 'tool-call' && part.providerExecuted) answered.add(part.toolCallId)
         }
     }
     return [...calls.values()].filter(call => !answered.has(call.toolCallId)) // Map 保持插入顺序，即调用在 history 里出现的顺序。

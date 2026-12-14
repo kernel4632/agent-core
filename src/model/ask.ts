@@ -34,20 +34,8 @@ import { parse } from './text-tools/parse.ts'
 import { retry } from '../utils/retry.ts'
 import { classify, explain, tell } from '../utils/errors.ts'
 
-/*
-ask：按文件头的五步问一次模型，返回 Reply。
-
-- onEvent 收到每次尝试的 request-start 和收尾（request-end / request-error），以及每个调用一条 tool-call；
-  text-* / reasoning-* 只在 stream 为 true 时有，tool-input-* 只在流式原生工具时有；失败的尝试不补 -end（request-error 就是收尾）；
-  onEvent 是宿主代码，同步抛错或异步拒绝都被吞掉（utils/errors.tell），不等它、不打断请求；
-  文字工具模式下 text 片段拼起来和最终 text 只差空白整理（parse 会收拾删掉调用后留下的空行）；
-- 返回值里的 text / reasoning 是正文 / 思考全文（没有思考就是空串），流式时宿主可以拿它们核对推送过的片段；
-- 返回值里的 request 是这次请求的记录（RequestRecord）：ask 不写 history，由 loop 挂到它写的 assistant / compact 消息上；
-  first 只在流式时有（非流式拿不到首字时间）；
-- 返回值里的 messages 是要追加进 history 的 AI SDK 消息（assistant，带 tool-call 块；不带 id、不带 request），
-  textTools 模式下也是标准的 tool-call 块，这样 history 永远只有一种格式；
-- request.signal 取消时抛 kind 'aborted' 的错误；单次超时、重试次数、总时长都来自 request.retry。
-*/
+// ask：按文件头的五步问一次模型，返回 Reply。onEvent 的同步抛错或异步拒绝都被吞掉。first 只在流式时有。
+// messages 是要追加进 history 的 assistant 消息；流式时每个思考块带上相对这次请求 start 的 start / end。
 export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (event: Event) => unknown): Promise<Reply> {
     const emit = (event: Event) => void tell(onEvent, event)             // 高频回调不等它；出错（含异步拒绝）吞掉。
     const read = (): AskRequest => typeof source === 'function' ? source() : source // 现拼这一笔的函数，或调用方给死的一份请求。
@@ -89,6 +77,7 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
                 return { text: done.text, reasoning, toolCalls: done.toolCalls, usage: done.usage, messages: done.responseMessages, output: call.output && !done.toolCalls.length ? done.output : undefined, start, duration: Date.now() - start }
             }
             const running = streamText(call)
+            const spans: { start: number; end?: number }[] = []   // 每个思考块的开始 / 结束，相对这次请求的 start
             let open: 'text' | 'reasoning' | null = null, now = 0               // 正在推的段：种类一换（或出调用、收尾）先发上一段 -end，新一段先发 -start；now 是当前片段到达的时刻。
             const close = () => { if (open) emit({ type: `${open}-end`, end: now }); open = null }
             const piece = (kind: 'text' | 'reasoning', text: string) => { if (open !== kind) { close(); open = kind; emit({ type: `${kind}-start`, start: now }) } emit({ type: `${kind}-delta`, text }) }
@@ -130,7 +119,9 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             for await (const event of running.fullStream as AsyncIterable<any>) {
                 now = Date.now(); if (first === undefined && /^(text-delta|reasoning-delta|tool-input-start|tool-call)$/.test(event.type)) first = now - start
                 if (event.type === 'text-delta') { parts.push(event.text); if (spec) { all += event.text; flush(false) } else piece('text', event.text) }
+                else if (event.type === 'reasoning-start') spans.push({ start: now - start })
                 else if (event.type === 'reasoning-delta') { thoughts.push(event.text); piece('reasoning', event.text) }
+                else if (event.type === 'reasoning-end') { const span = spans.findLast(one => one.end === undefined); if (span) span.end = now - start }
                 else if (event.type === 'tool-input-start' && !spec) { close(); emit({ type: 'tool-input-start', toolCallId: event.id, toolName: event.toolName, start: now }) }
                 else if (event.type === 'tool-input-delta' && !spec) emit({ type: 'tool-input-delta', toolCallId: event.id, delta: event.delta })
                 else if (event.type === 'tool-input-end' && !spec) emit({ type: 'tool-input-end', toolCallId: event.id, end: now })
@@ -142,7 +133,7 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             if (await running.finishReason === 'error') throw new Error('模型请求失败：供应商返回了错误但没有给出原因')
             const toolCalls = await running.toolCalls
             // 正文 / 思考全文就是推送过的片段拼起来（AI SDK 的 text / reasoningText 也是这样拼的），宿主拿它逐字核对。
-            return { text: parts.join(''), reasoning: thoughts.join(''), toolCalls, usage: await running.usage, messages: await running.responseMessages, output: call.output && !toolCalls.length ? await running.output : undefined, start, first, duration: Date.now() - start }
+            return { text: parts.join(''), reasoning: thoughts.join(''), toolCalls, usage: await running.usage, messages: await running.responseMessages, output: call.output && !toolCalls.length ? await running.output : undefined, start, first, duration: Date.now() - start, spans }
         }, { ...read().retry, signal: read().signal, onRetry: info => emit({ type: 'request-error', attempt: info.attempt, error: failed(info.error), retry: { delay: info.delay, ...(Number.isFinite(info.maxTries) ? { maxTries: info.maxTries } : {}) } }) })
 
         // --- 4. 文字工具：从回复文字里读回调用，改写成和原生调用完全一样的形状（history 只有一种格式）---
@@ -186,11 +177,14 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             ...(Object.keys(known).length ? { usage: known } : {}),
         }
         emit({ type: 'request-end', usage, request: record })                   // 流式、非流式都有：每个 request-start 都有收尾。
-        // 只留 assistant 消息：tool 消息由 loop 用真实执行结果生成。
-        // 去掉 AI SDK 的 custom 块：它是 provider 自定义的透传位，实录里流式才有的 anthropic.message_start（原始用量、消息 id）就是它，
-        // 发请求时用不上，却让流式和非流式的 history 形状不一样、还抬高 token 估算。思考块（含签名）、正文、调用及其 providerOptions 原样保留。
+        // 只留 assistant；去掉 custom 块，避免流式和非流式 history 形状不同。思考块（含签名）原样保留。
         const assistantOnly = replyMessages.filter(message => message.role === 'assistant').map(message => Array.isArray(message.content)
             ? { ...message, content: (message.content as { type: string }[]).filter(part => part.type !== 'custom') } as ModelMessage : message)
+        let spanAt = 0
+        for (const message of assistantOnly) if (Array.isArray(message.content)) for (const part of message.content as Record<string, any>[]) {
+            const span = part.type === 'reasoning' ? (result as { spans?: { start: number; end?: number }[] }).spans?.[spanAt++] : undefined
+            if (span?.end !== undefined) { part.start = span.start; part.end = span.end }
+        }
         return { text, reasoning: result.reasoning ?? '', toolCalls, usage, request: record, messages: assistantOnly, ...(result.output !== undefined ? { output: result.output } : {}) }
     } catch (error) {
         // 放弃这次请求（最终失败、超长交给 loop 压缩）：发一条不带 retry 的 request-error；用户取消不发。
