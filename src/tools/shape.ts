@@ -11,9 +11,10 @@ verify：工具对象的契约校验。两者都是"工具对象长什么样"的
 1. 返回值可以是 { output, stop } 包装（stop:true 是工具"要求结束循环"的约定），也可以直接是值；
 2. 工具自带 toModelOutput 时优先用它（可以是 async）；
 3. 返回值自己就是成形的输出块（type 是 text / json / content / error-text / error-json / execution-denied）→ 原样；
+   图片等媒体只能这样返回：{ type:'content', value:[{ type:'file', mediaType, data:{ type:'data', data } }] }；
 4. 空返回 → 一句交代，让模型知道工具跑成功了；字符串 → text 块；Error → error-text 块；其余 → json 块；
 5. 只留纯 JSON：二进制转 base64、Date 变字符串，循环引用这类序列化不了的值变成 error-text，保证子进程能把结果传回来；
-6. 校验形状（旧实现 outputProblem 的规则）：text 要字符串 value、json 要有 value、content 要数组且每个部件都过
+6. 校验形状：text 要字符串 value、json 要有 value、content 要数组且每个部件都过
    history.check——不合法就变成一条正常的工具失败。history 只增不删，一个 AI SDK 拒收的块写进去会让之后每次请求都发不出去；
 7. 超过 limit 字符时截断：保留开头 70% 和结尾 30%（报错、汇总通常在日志末尾），中间注明省略了多少并提示缩小范围；
    content 块里的文字部件同样截断，媒体部件不动。limit 缺省 = 不截断。
@@ -21,7 +22,7 @@ verify：工具对象的契约校验。两者都是"工具对象长什么样"的
 */
 
 import type { Tool } from '../types.ts'
-import { PARTS, check, contentOf } from '../history.ts'
+import { PARTS, check } from '../history.ts'
 
 // AI SDK 认得的输出块类型：工具直接返回成形的块时，认出来才不会再给它套一层 json。
 const BLOCK = new Set(['text', 'json', 'content', 'error-text', 'error-json', 'execution-denied'])
@@ -41,12 +42,10 @@ export async function shape(
     const wrapper = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : null
     const stop = wrapper?.stop === true                                   // { stop: true } 或 { output, stop: true }
     const inner = wrapper && 'output' in wrapper ? wrapper.output : stop ? undefined : value // 只有 stop 标记、没有 output 时当空返回。
-    const media = contentOf(inner)
     let output: any
     try {
         output = options.toModelOutput ? await options.toModelOutput({ output: inner, input: options.input, toolCallId: options.toolCallId ?? '' })
             : inner && typeof inner === 'object' && BLOCK.has((inner as any).type) ? inner          // 工具自己给了成形的块（图片、多模态结果走这条路）。
-            : media ? media                                                                        // 裸媒体块、MCP 风格的图片结果：统一成 content 块，开关才管得住。
             : inner instanceof Error ? { type: 'error-text', value: inner.message || String(inner) }
             : inner === undefined || inner === null || inner === '' ? { type: 'text', value: '工具执行成功，但没有输出' }
             : typeof inner === 'string' ? { type: 'text', value: inner }

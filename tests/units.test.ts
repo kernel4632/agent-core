@@ -120,55 +120,46 @@ describe('context/build', () => {
         expect(build(stateOf(history), {}).messages).toHaveLength(3)
     })
 
-    test('媒体：没开的类型换成占位文字（不报错、不改 history），开了的统一成 v7 file；工具结果里的媒体同样处理', () => {
+    test('媒体：没开的类型换成占位文字（不报错、不改 history），开了的原样发；字符串网址变回 URL；工具结果里的同样处理', () => {
+        const png = { type: 'file', mediaType: 'image/png', data: { type: 'data', data: 'aGk=' } }
         const history: Message[] = [
-            { id: 'u', role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image', image: 'aGk=' }, { type: 'image', image: 'https://x.test/a.png' } as any,
-                { type: 'file', mediaType: 'audio/wav', data: { type: 'url', url: 'data:audio/wav;base64,aGk=' } } as any, { type: 'file-data', data: 'aGk=', mediaType: 'application/pdf', filename: 'a.pdf' } as any] },
+            { id: 'u', role: 'user', content: [{ type: 'text', text: '看图' }, png, { type: 'file', mediaType: 'IMAGE/PNG', data: { type: 'url', url: 'https://x.test/a.png' } },
+                { type: 'file', mediaType: 'audio/wav', data: { type: 'url', url: 'data:audio/wav;base64,aGk=' } }, { type: 'file', mediaType: 'application/pdf', filename: 'a.pdf', data: { type: 'data', data: 'aGk=' } }] as any },
             { id: 'a', role: 'assistant', content: [{ type: 'tool-call', toolCallId: 't', toolName: 'shot', input: {} }] },
-            { id: 'r', role: 'tool', content: [{ type: 'tool-result', toolCallId: 't', toolName: 'shot', output: { type: 'content', value: [{ type: 'text', text: '截图' }, { type: 'image', image: 'aGk=' } as any] } }] },
+            { id: 'r', role: 'tool', content: [{ type: 'tool-result', toolCallId: 't', toolName: 'shot', output: { type: 'content', value: [{ type: 'text', text: '截图' }, png] } }] as any },
         ]
         const snapshot = JSON.stringify(history)
         const off = build(stateOf(history), {}).messages as any[]
         expect(off[0].content.map((part: any) => part.type)).toEqual(['text', 'text', 'text', 'text', 'text'])
-        expect(off[0].content[1].text).toContain('图片')
+        expect(off[0].content[2].text).toContain('图片')                                // 媒体类型不分大小写
         expect(off[0].content[4].text).toContain('a.pdf')
         expect(off[2].content[0].output.value[1].text).toContain('未开启图片输入')
         expect(JSON.stringify(history)).toBe(snapshot)                                 // history 原样不动，换个模型原件照常发出
         const on = build(stateOf(history, { media: { image: true, audio: true, file: true } }), {}).messages as any[]
         const [, bare, link, audio, pdf] = on[0].content
-        expect(bare).toEqual({ type: 'file', mediaType: 'image/png', data: { type: 'data', data: 'aGk=' } })
-        expect(link.data.url).toBeInstanceOf(URL)                                      // 字符串网址包成 URL 对象
-        expect(audio.data.url).toBeInstanceOf(URL)                                     // 存成 JSON 后变成字符串的 data URL 也恢复成 URL
+        expect(bare).toEqual(png)
+        expect(link.data.url).toBeInstanceOf(URL)                                      // 存成 JSON 后变成字符串的网址恢复成 URL
+        expect(audio.data.url).toBeInstanceOf(URL)
         expect(pdf).toEqual({ type: 'file', mediaType: 'application/pdf', filename: 'a.pdf', data: { type: 'data', data: 'aGk=' } })
-        expect(on[2].content[0].output.value[1]).toEqual({ type: 'file', mediaType: 'image/png', data: { type: 'data', data: 'aGk=' } })
+        expect(on[2].content[0].output.value[1]).toEqual(png)
     })
 
-    test('媒体开关管得住所有存法：MCP 风格结果 / 裸图片块 / 旧 json 历史 / 单个 file 的用户消息，关了就一个字节的 base64 都不发', () => {
+    test('媒体开关关了就一个字节的 base64 都不发，估算也不带媒体', () => {
         const big = 'QUJD'.repeat(250_000)                                              // 约 1MB 的 base64
-        const call = (id: string) => ({ id: `a${id}`, role: 'assistant', content: [{ type: 'tool-call', toolCallId: id, toolName: 'view', input: {} }] }) as Message
-        const result = (id: string, output: unknown) => ({ id: `r${id}`, role: 'tool', content: [{ type: 'tool-result', toolCallId: id, toolName: 'view', output }] }) as Message
-        const image = { type: 'image', data: big, mimeType: 'image/jpeg' }
-        const histories: Record<string, Message[]> = {
-            'MCP 结果': [call('1'), result('1', { type: 'json', value: { content: [{ type: 'text', text: '截图' }, image] } })],   // 旧版 shape 的存法
-            '裸图片块': [call('1'), result('1', { type: 'image', data: big, mimeType: 'IMAGE/JPEG' })],
-            '旧 json 历史': [call('1'), result('1', { type: 'json', value: [image] })],
-            '单个 file 的用户消息': [{ id: 'u', role: 'user', content: { type: 'file', mediaType: 'image/png', data: { type: 'data', data: big } } } as any],
-        }
-        for (const [name, history] of Object.entries(histories)) {
-            const snapshot = JSON.stringify(history)
-            const off = build(stateOf(history, { media: { image: false } }), {})
-            expect(JSON.stringify(off.messages), name).not.toContain(big.slice(0, 100))
-            expect(JSON.stringify(off.messages), name).toContain('未开启图片输入')
-            expect(off.media, name).toBe(0)                                             // 占位文字不再算媒体
-            expect(off.tokens, name).toBeLessThan(1000)                                 // 估算也不再带媒体的固定估值
-            expect(JSON.stringify(history)).toBe(snapshot)                              // history 不改
-            const on = JSON.stringify(build(stateOf(history, { media: { image: true } }), {}).messages)
-            expect(on, name).toContain(big.slice(0, 100))                               // 开了就发真的图
-            expect(on, name).toContain('"type":"file"')
-        }
-        const sent = build(stateOf(histories['MCP 结果']!, { media: { image: true } }), {})
-        expect((sent.messages[1] as any).content[0].output).toEqual({ type: 'content', value: [{ type: 'text', text: '截图' }, { type: 'file', mediaType: 'image/jpeg', data: { type: 'data', data: big } }] })
-        expect(sent.media).toBe(1)
+        const image = { type: 'file', mediaType: 'image/jpeg', data: { type: 'data', data: big } }
+        const history: Message[] = [
+            { id: 'a', role: 'assistant', content: [{ type: 'tool-call', toolCallId: '1', toolName: 'view', input: {} }] },
+            { id: 'r', role: 'tool', content: [{ type: 'tool-result', toolCallId: '1', toolName: 'view', output: { type: 'content', value: [{ type: 'text', text: '截图' }, image] } }] } as any,
+            { id: 'u', role: 'user', content: [image] } as any,
+        ]
+        const off = build(stateOf(history, { media: { image: false } }), {})
+        expect(JSON.stringify(off.messages)).not.toContain(big.slice(0, 100))
+        expect(JSON.stringify(off.messages)).toContain('未开启图片输入')
+        expect(off.media).toBe(0)                                                       // 占位文字不再算媒体
+        expect(off.tokens).toBeLessThan(1000)
+        const on = build(stateOf(history, { media: { image: true } }), {})
+        expect(JSON.stringify(on.messages)).toContain(big.slice(0, 100))                // 开了就发真的图
+        expect(on.media).toBe(2)
     })
 
     test('发不出去的消息跳过并只提醒一次；工具结果留在 history 原来的位置', () => {
@@ -262,15 +253,13 @@ describe('文字工具', () => {
 })
 
 describe('tools/shape', () => {
-    test('shape 把 MCP 风格的图片结果、裸媒体块、[文字, 图片] 数组都存成 content 输出块；认不得的项整个不动', async () => {
+    test('媒体只认成形的 content 块：裸媒体、MCP 风格结果都当普通 json，不再转换', async () => {
         const file = { type: 'file', mediaType: 'image/jpeg', data: { type: 'data', data: 'aGk=' } }
-        const mcp = (await shape({ content: [{ type: 'text', text: 'x' }, { type: 'image', data: 'aGk=', mimeType: 'image/jpeg' }] })).output
-        expect(mcp).toEqual({ type: 'content', value: [{ type: 'text', text: 'x' }, file] })
-        expect((await shape({ type: 'image', data: 'aGk=', mimeType: 'image/jpeg' })).output).toEqual({ type: 'content', value: [file] })
-        expect((await shape([{ type: 'text', text: 'x' }, { type: 'audio', data: 'aGk=' }])).output).toMatchObject({ type: 'content', value: [{ type: 'text' }, { type: 'file', mediaType: 'audio' }] })
-        expect((await shape({ output: { type: 'image', image: 'aGk=' }, stop: true })).output).toEqual({ type: 'content', value: [{ ...file, mediaType: 'image' }] })
-        expect((await shape({ content: [{ type: 'image', data: 'aGk=', mimeType: 'image/png' }, { type: 'resource', uri: 'x' }] })).output.type).toBe('json')
-        expect((await shape({ content: [{ type: 'text', text: '没有媒体' }] })).output.type).toBe('json')
+        expect((await shape({ type: 'content', value: [{ type: 'text', text: 'x' }, file] })).output).toEqual({ type: 'content', value: [{ type: 'text', text: 'x' }, file] })
+        expect((await shape({ content: [{ type: 'image', data: 'aGk=', mimeType: 'image/jpeg' }] })).output.type).toBe('json')
+        expect((await shape(file)).output.type).toBe('json')
+        expect((await shape({ type: 'content', value: [{ type: 'image', image: 'aGk=' }] })).output.type).toBe('error-text')       // 旧写法：工具输出不合法
+        expect((await shape({ type: 'content', value: [{ type: 'file', mediaType: 'image/png', data: 'aGk=' }] })).output.type).toBe('error-text') // data 必须是标签对象
     })
 
     test('字符串 / 对象 / 空值 / 成形块 / stop 包装 / 截断', async () => {
@@ -302,7 +291,7 @@ describe('tools/shape', () => {
 
 describe('utils', () => {
     test('估算：媒体按块计；比例键只用模型名，学到的优先于冷启动值', () => {
-        expect(estimate({ type: 'image', image: 'x'.repeat(100000) }, 0.6).tokens).toBeLessThan(1300)
+        expect(estimate({ type: 'file', mediaType: 'image/png', data: { type: 'data', data: 'x'.repeat(100000) } }, 0.6).tokens).toBeLessThan(1300)
         const ratios: Record<string, number> = {}
         expect(current(ratios, 'gpt')).toEqual({ ratio: 0.6, source: 'default' })
         expect(current(ratios, 'gpt', 0.4)).toEqual({ ratio: 0.4, source: 'host' })

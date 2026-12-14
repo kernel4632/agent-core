@@ -7,7 +7,7 @@ ask：对 AI SDK 的薄封装，"统一请求数据 → 统一结果"，协议�
         event => { if (event.type === 'text-delta') process.stdout.write(event.text) },
     )
 一次 ask 做的事：
-1. configure(request) 翻译成 AI SDK 参数；reasoning 不是 'send'（默认 'strip'，与旧版一致）时先摘掉 messages 里的思考块；
+1. configure(request) 翻译成 AI SDK 参数；reasoning 不是 'send'（默认 'strip'）时先摘掉 messages 里的思考块；
 2. textTools 为 true：describe 把工具说明写进 system、render 把历史工具消息改写成文字，不发原生 tools；
    否则把 tools 描述表转成 AI SDK 的工具定义（只有 schema，没有 execute——执行在 loop 里做）；
 3. 用 retry 包住真正的请求：每次尝试真正发出时发 request-start，成功发 request-end，失败发 request-error（重试的带 retry）；
@@ -73,8 +73,7 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             const call = { ...configure(request, system, messages, Boolean(tools)), ...(tools ? { tools } : {}), abortSignal: signal } as any
             if (!stream) {
                 const done = await generateText(call)
-                const reasoning = done.reasoningText ?? (done.reasoning ?? []).map((part: any) => part.text ?? '').join('')
-                return { text: done.text, reasoning, toolCalls: done.toolCalls, usage: done.usage, messages: done.responseMessages, output: call.output && !done.toolCalls.length ? done.output : undefined, start, duration: Date.now() - start }
+                return { text: done.text, reasoning: done.reasoningText ?? '', toolCalls: done.toolCalls, usage: done.usage, messages: done.responseMessages, output: call.output && !done.toolCalls.length ? done.output : undefined, start, duration: Date.now() - start }
             }
             const running = streamText(call)
             const spans: { start: number; end?: number }[] = []   // 每个思考块的开始 / 结束，相对这次请求的 start
@@ -165,11 +164,11 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             inputTokens: raw.inputTokens ?? 0,
             outputTokens: raw.outputTokens ?? 0,
             totalTokens: raw.totalTokens ?? (raw.inputTokens ?? 0) + (raw.outputTokens ?? 0),
-            cacheReadTokens: raw.inputTokenDetails?.cacheReadTokens ?? raw.cachedInputTokens ?? 0,
+            cacheReadTokens: raw.inputTokenDetails?.cacheReadTokens ?? 0,
             cacheWriteTokens: raw.inputTokenDetails?.cacheWriteTokens ?? 0,
         }
         // 请求记录：给 loop 挂到 assistant / compact 消息上。用量只放供应商真报了的字段，一个都没报就不放 usage（"没报"不等于"用了 0"）。
-        const reported = { input: raw.inputTokens, output: raw.outputTokens, cacheRead: raw.inputTokenDetails?.cacheReadTokens ?? raw.cachedInputTokens, cacheWrite: raw.inputTokenDetails?.cacheWriteTokens }
+        const reported = { input: raw.inputTokens, output: raw.outputTokens, cacheRead: raw.inputTokenDetails?.cacheReadTokens, cacheWrite: raw.inputTokenDetails?.cacheWriteTokens }
         const known = Object.fromEntries(Object.entries(reported).filter(([, value]) => typeof value === 'number'))
         const record: RequestRecord = {
             model,

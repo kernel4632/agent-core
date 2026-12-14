@@ -151,7 +151,7 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
     test('image：图片输入', async () => {
         const agent = Agent.create(config(m, 'image', { media: { image: true } }))
         const image = new Uint8Array(readFileSync(join(import.meta.dir, 'fixtures', 'real', 'red.png')))
-        const answer = await agent.send([{ type: 'text', text: '这张图是什么颜色？只回答颜色' }, { type: 'file', data: image, mediaType: 'image/png' }] as any)
+        const answer = await agent.send([{ type: 'text', text: '这张图是什么颜色？只回答颜色' }, { type: 'file', data: { type: 'data', data: image }, mediaType: 'image/png' }] as any)
         expect(answer.text).toContain('红')
     }, WAIT)
 

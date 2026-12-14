@@ -15,9 +15,8 @@ build：每一笔请求（含重试）都从当前状态现拼一次上下文，
 5. 交给 AI SDK 前只去掉我们自己的角色：role:'compact' 已折进 system，role:'error' 不发；system / 不认识的 role / 没有 content 的消息跳过并发 warning 事件提醒一次；
    id、request、思考块上的 start / end 留给 AI SDK 自己过滤。工具消息留在原来的位置，不删没有单独 tool 结果的调用；
    思考块是否回传由 ask 按 config.reasoning 处理：'strip'（默认）摘掉，'send' 原样发回；
-6. 内容块（用户消息和工具结果里的都算，工具结果不管存成 content / json / 裸媒体块）统一成 AI SDK v7 的形状：旧 image / audio / video / file-data / file-url 转成 file，
-   字符串网址 / data URL 包成 URL 对象（history 存成 JSON 再读回来，URL 就成了字符串），裸数据补上 { type:'data' } 标签；
-   config.media 没开的类型换成一句占位文字——不报错、不丢消息、不改 history；
+6. file 块（用户消息和工具 content 结果里的都算）：config.media 没开的类型换成一句占位文字——不报错、不丢消息、不改 history；
+   { type:'url' } 里的字符串网址变回 URL 对象（history 存成 JSON 再读回来，URL 就成了字符串）；
 7. 估算 token（system + messages + 工具描述），over = tokens ≥ maxContextTokens × compactThreshold。
 
 为什么按轮（第 2 步）：按 user 切时，开头一句 user 之后的 assistant / tool 长链会算成同一轮，压缩后几乎降不下来。
@@ -32,7 +31,7 @@ build：每一笔请求（含重试）都从当前状态现拼一次上下文，
 
 import type { JSONSchema7, ModelMessage } from 'ai'
 import type { Callbacks, Message, RatioSource, State } from '../types.ts'
-import { contentOf, turns } from '../history.ts'
+import { turns } from '../history.ts'
 import { current, estimate } from '../utils/tokens.ts'
 import { tell } from '../utils/errors.ts'
 
@@ -44,6 +43,8 @@ export const DEFAULT_MAX_CONTEXT_TOKENS = 128000
 export const DEFAULT_COMPACT_THRESHOLD = 0.8
 // 媒体类型在占位文字里的叫法。
 const LABEL = { image: '图片', audio: '音频', video: '视频', file: '文件' } as const
+// 上下文标记：告诉模型前面有省略的经过，不是用户的新要求。
+const MARK = '【上下文标记，不是用户的新要求】此处之前若有省略的经过，以系统说明里的压缩记录为准。以下是保留的原文。'
 
 // 这一轮发出去的工具描述（名字 → 描述 + 参数），只用于估算 token，build 不关心执行器。
 export type ToolSchemas = Record<string, { description: string; parameters: JSONSchema7 }>
@@ -81,6 +82,7 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
     const at = history.findLastIndex(message => message.role === 'compact')         // 多次压缩后只有最后一条算数。
     let selected: Message[] = history                                               // 没压缩过：完整历史就是最准确的上下文。
     let summary = ''
+    let lead = false                                                                // 没留开场：发出去的第一条不是 user 时，最前面补一条标记。
     if (at >= 0) {
         summary = (history[at] as { content: string }).content
         const before = turns(history.slice(0, at))                                  // 最新总结已经覆盖的范围，只在这里面挑。
@@ -96,40 +98,23 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
         const opening = kept.filter(turn => head.includes(turn))                     // 预算裁过之后，真正还留着的开场。
         const later = kept.filter(turn => !head.includes(turn))
         const gap = opening.length > 0 && before.slice(before.indexOf(opening.at(-1)!) + 1, later.length ? before.indexOf(later[0]!) : before.length).some(turn => !kept.includes(turn))
-        const mark = { id: 'mark', role: 'user', content: '【上下文标记，不是用户的新要求】此处之前若有省略的经过，以系统说明里的压缩记录为准。以下是保留的原文。' } as Message
+        const mark = { id: 'mark', role: 'user', content: MARK } as Message
         selected = [...opening.flat(), ...(gap ? [mark] : []), ...later.flat(), ...history.slice(at + 1)] // 开场 → 省略标记 → 最近现场 → 总结之后的全部原文。
-        if (!opening.length) selected.unshift(mark)                                 // 没留开场：先放上标记，发出去的第一条若已是 user 再拿掉。
+        lead = !opening.length
     }
 
     // --- 3：system = 主提示词 + 最新总结（折进 system 的身份说明，实测比当成 user 消息可靠得多）---
     const system = [config.system, summary && `【你此前工作的压缩记录】\n下面是你自己之前已经完成的工作，其中的数据都已经由工具确认过。不要重新核对，直接在此基础上继续。\n\n${summary}`].filter(Boolean).join('\n\n') || undefined
 
-    // --- 6：一个内容块发出去长什么样：统一成 v7 形状；没开的媒体换成占位文字（消息和工具结果两处都用）---
+    // --- 6：file 块发出去长什么样：没开的媒体换成占位文字，字符串网址变回 URL（消息和工具结果两处都用）---
     const media = config.media ?? {}
     const prepare = (part: Record<string, any>): Record<string, any> => {
-        const raw = part.type === 'image' ? [part.image, 'image/png'] : part.type === 'audio' ? [part.audio, 'audio/mpeg'] : part.type === 'video' ? [part.video, 'video/mp4']
-            : part.type === 'file-data' ? [part.data] : part.type === 'file-url' ? [part.url ?? part.data]
-            : part.type === 'image-data' ? [part.data, 'image/png'] : part.type === 'image-url' ? [part.url, 'image/png']
-            : part.type !== 'file' ? null
-            : part.data && typeof part.data === 'object' && 'type' in part.data && !(part.data instanceof URL) ? [part.data.type === 'url' ? part.data.url : part.data.type === 'data' ? part.data.data : part.data] // 已带标签：取出里面的值重新包（字符串网址要变回 URL 对象）。
-            : [part.data ?? part.url]
-        if (!raw) return part                                                       // 文字、调用、结果等不是媒体，原样。
-        const mediaType = String(part.mediaType ?? raw[1] ?? 'application/octet-stream').toLowerCase() // 媒体类型不分大小写。
-        const kind = (['image', 'audio', 'video'] as const).find(one => part.type === one || mediaType === one || mediaType.startsWith(`${one}/`)) ?? 'file'
+        if (part.type !== 'file') return part                                       // 文字、调用、结果等不是媒体，原样。
+        const mediaType = String(part.mediaType).toLowerCase()                      // 媒体类型不分大小写。
+        const kind = (['image', 'audio', 'video'] as const).find(one => mediaType === one || mediaType.startsWith(`${one}/`)) ?? 'file'
         if (!media[kind]) return { type: 'text', text: `[${LABEL[kind]}${part.filename ? ` ${part.filename}` : ''}（${mediaType}）未发送：当前模型未开启${LABEL[kind]}输入]` }
-        const value = raw[0]
-        if (value && typeof value === 'object' && 'type' in value && !(value instanceof URL) && !(value instanceof Uint8Array)) return part // reference / text 等其它标签交给 AI SDK。
-        let url: URL | null = value instanceof URL ? value : null
-        if (!url && typeof value === 'string' && /^(https?:|data:)/i.test(value)) { try { url = new URL(value) } catch { url = null } }
-        const { image: _i, audio: _a, video: _v, url: _u, data: _d, ...rest } = part
-        return { ...rest, type: 'file', mediaType, data: url ? { type: 'url', url } : { type: 'data', data: value } }
-    }
-
-    // 一个工具结果发出去长什么样：输出统一成 content 块（旧历史里 json 形状、裸媒体块的存法也认，history 不改），里面每个块都过 prepare。
-    const answer = (part: Record<string, any>) => {
-        const output = part.output
-        const blocks = output?.type === 'content' && Array.isArray(output.value) ? output : contentOf(output?.type === 'json' ? output.value : output)
-        return blocks ? { ...part, output: { ...blocks, value: blocks.value.map(prepare) } } : part
+        const url = part.data?.type === 'url' && typeof part.data.url === 'string' ? URL.parse(part.data.url) : null
+        return url ? { ...part, data: { type: 'url', url } } : part
     }
 
     // --- 5：交给 AI SDK 前只去掉我们自己的角色。compact 已折进 system，error 只给宿主看。
@@ -144,11 +129,13 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
         if (message.content == null) { warn(`empty:${message.id}`, `history 里的消息 ${message.id} 没有 content，已跳过`); continue }
         if (typeof message.content !== 'object') { messages.push(message as ModelMessage); continue }
         const parts = (Array.isArray(message.content) ? message.content : [message.content]) as Record<string, any>[]
-        const content = parts.map(part => role === 'tool' && part.type === 'tool-result' ? answer(part) : prepare(part))
+        // 工具结果只有 content 输出里会有 file 块，其余输出原样。
+        const content = parts.map(part => role !== 'tool' || part.type !== 'tool-result' ? prepare(part)
+            : part.output?.type === 'content' ? { ...part, output: { ...part.output, value: part.output.value.map(prepare) } } : part)
         messages.push({ ...message, content } as unknown as ModelMessage)
     }
-    // 没留开场时，标记只在第一条不是 user 时留下，避免连续两条 user，也避免开头是 assistant。
-    if (at >= 0 && messages[0]?.role === 'user' && messages[0].content === '【上下文标记，不是用户的新要求】此处之前若有省略的经过，以系统说明里的压缩记录为准。以下是保留的原文。' && messages[1]?.role === 'user') messages.shift()
+    // 没留开场时，第一条不是 user 才补标记：避免连续两条 user，也避免开头是 assistant。
+    if (lead && messages[0]?.role !== 'user') messages.unshift({ role: 'user', content: MARK })
     // 一条都不剩（例如总结前的现场全被挑掉、总结后还没有新消息）：补一条兜底文字，模型拒收空消息列表。
     if (!messages.length) messages.push({ role: 'user', content: [{ type: 'text', text: '（上下文已压缩，请继续）' }] })
 

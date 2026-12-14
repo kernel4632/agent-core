@@ -26,9 +26,6 @@ const MIN_RATIO = 0.1              // 比例下限：再低就是测量噪声
 const MAX_RATIO = 2                // 比例上限
 const SMOOTH = 0.3                 // 新样本占的权重；越小越稳，越大越快跟上
 const MIN_CHARS = 200              // 内容太短时字符数抖动大，不采信
-// 这几个 type 的内容块装的是媒体本身；CARRIER 是其中真正装字节 / 网址的字段，换成标记后不计长度。
-const MEDIA = new Set(['image', 'audio', 'video', 'file', 'file-data', 'file-url'])
-const CARRIER = new Set(['image', 'audio', 'video', 'data', 'url'])
 
 // 把比例夹在合理范围内（estimate 和 calibrate 都要用，所以抽出来）。
 const clamp = (ratio: number) => Math.min(MAX_RATIO, Math.max(MIN_RATIO, ratio))
@@ -41,9 +38,9 @@ function measure(payload: unknown): { chars: number; media: number } {
         if (value instanceof Uint8Array || value instanceof ArrayBuffer) return '#bytes#'
         if (Array.isArray(value)) return value.map(walk)
         if (!value || typeof value !== 'object' || value instanceof URL) return value instanceof URL ? '#url#' : value
-        if (MEDIA.has(value.type)) {                                     // 媒体块：只记"有一个"，载荷换成标记。
+        if (value.type === 'file') {                                     // 媒体块（AI SDK v7 只有 file）：只记"有一个"，data 换成标记。
             media += 1
-            return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, CARRIER.has(key) ? '#media#' : walk(one)]))
+            return { ...value, data: '#media#' }
         }
         return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, walk(one)]))
     }
