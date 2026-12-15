@@ -126,9 +126,9 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
         const role = message.role as string
         if (role === 'compact' || role === 'error') continue
         if (role !== 'user' && role !== 'assistant' && role !== 'tool') { warn(`role:${message.id}`, `history 里的消息 ${message.id} 的 role 是 ${JSON.stringify(role)}，已跳过：只有 user / assistant / tool 会发给模型${role === 'system' ? '（系统提示请写在 config.system）' : ''}`); continue }
-        if (message.content == null) { warn(`empty:${message.id}`, `history 里的消息 ${message.id} 没有 content，已跳过`); continue }
-        if (typeof message.content !== 'object') { messages.push(message as ModelMessage); continue }
-        const parts = (Array.isArray(message.content) ? message.content : [message.content]) as Record<string, any>[]
+        if (typeof message.content === 'string') { messages.push(message as ModelMessage); continue }
+        if (!Array.isArray(message.content)) { warn(`content:${message.id}`, `history 里的消息 ${message.id} 的 content 不是字符串或数组，已跳过`); continue }
+        const parts = message.content as Record<string, any>[]
         // 工具结果只有 content 输出里会有 file 块，其余输出原样。
         const content = parts.map(part => role !== 'tool' || part.type !== 'tool-result' ? prepare(part)
             : part.output?.type === 'content' ? { ...part, output: { ...part.output, value: part.output.value.map(prepare) } } : part)

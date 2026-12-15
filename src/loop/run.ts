@@ -26,7 +26,7 @@ stop() 时 state.internal.controller 被 abort：ask 抛 kind 'aborted'，run �
 import type { JSONSchema7, ModelMessage } from 'ai'
 import type { Answer, AskRequest, Callbacks, Draft, Event, Reply, State, Tool, ToolResult, Usage } from '../types.ts'
 import { decide, DEFAULT_IDLE_REMINDER } from './decide.ts'
-import { compact } from './compact.ts'
+import { compact, empty, relay } from './compact.ts'
 import { build } from '../context/build.ts'
 import { ask } from '../model/ask.ts'
 import { verify } from '../tools/shape.ts'
@@ -59,7 +59,7 @@ run：按文件头的八步跑完一次 send，返回最终结果。
 export async function run(state: State, callbacks: Callbacks = {}): Promise<Answer> {
     const { internal } = state
     const signal = internal.controller?.signal ?? new AbortController().signal // 这次运行的取消信号：开始时取一次，stop() 会 abort 它。
-    const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+    const usage = empty()
     let idle = 0                                                        // 连续几轮没调工具
     let step = 0                                                        // 第几轮模型请求（重试算同一轮，压缩不算）
     let reminder = ''                                                   // decide 给的临时提醒，只挂在下一次请求上
@@ -91,14 +91,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
             if (built.over) { add(usage, (await compact(state, callbacks, 'auto')).usage); built = build(state, schemas, callbacks.onEvent) }
 
             // --- 3–4. 每次问模型前发 before-ask（可 inject）；ask 的事件原样转给宿主 ---
-            // request-error 必须在这个同步回合里转给宿主（ask 不等待 onEvent）。若这里 await record，compact-start 会插到 request-error 前面。
-            const relay = (event: Event) => {
-                if (event.type === 'request-error' && !signal.aborted) {
-                    const { message, ...error } = event.error
-                    void record(state.history, { role: 'error', content: message, request: { ...error, model: typeof state.config.model === 'string' ? state.config.model : (state.config.model as { modelId?: string }).modelId, protocol: state.config.protocol ?? 'chat', ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
-                }
-                return emit(event)
-            }
+            const relayed = relay(state, callbacks, signal, false)
             let reply: Reply, sent!: AskRequest, pending = reminder   // sent：最近一次实际发出的请求，校准用它
             reminder = ''
             for (let attempt = 0; ; attempt += 1) {
@@ -106,10 +99,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 const texts: string[] = pending ? [pending] : []
                 pending = ''
                 if (!signal.aborted) {
-                    let stop = () => {}
-                    const abort = new Promise<void>(resolve => { stop = () => resolve(); signal.addEventListener('abort', stop, { once: true }) })
-                    try {
-                        await Promise.race([emit({
+                    await tell(callbacks.onEvent, {
                             type: 'before-ask',
                             tokens: built.tokens, budget: built.budget, compactThreshold: built.threshold,
                             ratio: built.ratio, ratioSource: built.ratioSource,
@@ -117,8 +107,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                                 if (typeof value === 'string') { const text = value.trim(); if (text) texts.push(text) }
                                 else if (value) extras.push(value)
                             },
-                        }), abort])
-                    } finally { signal.removeEventListener('abort', stop) }
+                    }, signal)
                 }
                 if (signal.aborted) throw cancelled()
                 const prompt = texts.join('\n\n')
@@ -139,7 +128,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                     }
                 }
                 try {
-                    reply = await ask(assemble, relay)
+                    reply = await ask(assemble, relayed)
                     calibrate(state.ratios, reply.request.model, { system: sent.system, messages: sent.messages, tools: schemas }, reply.usage.inputTokens) // 用最近一次真正发出的内容，校准才对得上。
                     break
                 } catch (error) {
@@ -162,9 +151,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
             const calls = reply.toolCalls.filter(call => !server.has(call.toolCallId))
             await Promise.all(calls.filter(call => call.invalid === undefined && !signal.aborted).map(async call => {
                 const event = { type: 'tool-approve' as const, toolCallId: call.toolCallId, toolName: call.toolName, deny(reason?: string) { denied.set(call.toolCallId, reason?.trim() || '工具执行被用户拒绝') } }
-                let stop = () => {}
-                const abort = new Promise<void>(resolve => { stop = () => resolve(); signal.addEventListener('abort', stop, { once: true }) })
-                try { await Promise.race([emit(event), abort]) } finally { signal.removeEventListener('abort', stop) }
+                await tell(callbacks.onEvent, event, signal)
             }))
             const allowed = calls.filter(call => call.invalid === undefined && !signal.aborted && !denied.has(call.toolCallId))
             const ran = await execute(allowed, tools, { signal, limit: state.config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }) })

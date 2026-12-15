@@ -102,8 +102,13 @@ tell：调一个宿主回调，宿主代码出错（同步抛错或返回的 Pro
 
 - 返回一个永不拒绝的 Promise：需要等宿主做完的事件（message、before-ask、tool-approve、step）就 await；
 - 其余事件（流式片段、请求开始 / 结束、工具输出、警告等）不 await，写成 void tell(...)——等它就等于给模型输出加了节流阀；
+- 给了 signal：它一 abort 就不再等宿主（stop() 时 before-ask、tool-approve 不卡住循环）；
 - 不 await 也安全：拒绝在这里被 catch 住，不会变成未处理拒绝（Bun 对未处理拒绝会直接退出宿主进程，旧实现 issue #26）。
 */
-export async function tell<T>(callback: ((value: T) => unknown) | undefined, value: T): Promise<void> {
-    try { await callback?.(value) } catch { /* 宿主回调出错不影响核心 */ }
+export async function tell<T>(callback: ((value: T) => unknown) | undefined, value: T, signal?: AbortSignal): Promise<void> {
+    const called = (async () => { try { await callback?.(value) } catch { /* 宿主回调出错不影响核心 */ } })()
+    if (!signal) return called
+    let stop = () => {}
+    const aborted = new Promise<void>(resolve => { stop = resolve; signal.addEventListener('abort', stop, { once: true }) })
+    try { await Promise.race([called, aborted]) } finally { signal.removeEventListener('abort', stop) }
 }

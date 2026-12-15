@@ -35,7 +35,8 @@ export const SUMMARY_PROMPT = `请把以上对话压缩成一段总结，供你�
 丢弃：寒暄、重复的中间过程、已经被后续结果推翻的内容。
 只输出总结本身，不要说"好的"，不要继续对话。`
 
-const empty = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
+// 用量全 0 的合计起点（run 和这里共用）。
+export const empty = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })
 
 // 把追加的消息收成一段总结文字，给 compact-end 和 agent.compact() 的返回值用。
 function textOf(messages: CompactOutput): string {
@@ -51,15 +52,22 @@ function textOf(messages: CompactOutput): string {
 // 占位也是合法的输出块 { type:'text', value }：裸字符串会让 chat 协议丢掉 content 字段、anthropic 协议直接抛错（#38）。
 const slim = (m: import('ai').ModelMessage) => m.role !== 'tool' ? m : { ...m, content: (m.content as any[]).map(p => ({ ...p, output: { type: 'text', value: '[工具结果已省略]' } })) }
 
-// 内置总结压缩：问模型写一段总结，返回一条 role:'compact' 消息和这次请求的用量。不写 history。
-async function summarize(state: State, callbacks: Callbacks, signal?: AbortSignal): Promise<{ messages: CompactOutput; usage: Usage }> {
-    const relay = (event: Event) => {
+/*
+relay：包一层 ask 的 onEvent（run 的主请求和这里的压缩请求共用）。每条 request-error 先追加一条 role:'error' 再转给宿主（相同的不重复记），用户 stop() 不记；
+必须在同一个同步回合里转给宿主（ask 不等 onEvent），所以 record 不 await，否则 compact-start 会插到 request-error 前面。compact 为 true 时记录和事件都带 compact。
+*/
+export function relay(state: State, callbacks: Callbacks, signal: AbortSignal | undefined, compact: boolean) {
+    return (event: Event) => {
         if (event.type === 'request-error' && !signal?.aborted) {
             const { message, ...error } = event.error
-            void record(state.history, { role: 'error', content: message, request: { ...error, model: typeof state.config.model === 'string' ? state.config.model : (state.config.model as { modelId?: string }).modelId, protocol: state.config.protocol ?? 'chat', compact: true, ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
+            const model = typeof state.config.model === 'string' ? state.config.model : (state.config.model as { modelId?: string }).modelId
+            void record(state.history, { role: 'error', content: message, request: { ...error, model, protocol: state.config.protocol ?? 'chat', ...(compact ? { compact } : {}), ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
         }
-        return tell(callbacks.onEvent, { ...event, compact: true } as Event)
+        return tell(callbacks.onEvent, compact ? { ...event, compact } as Event : event)
     }
+}
+// 内置总结压缩：问模型写一段总结，返回一条 role:'compact' 消息和这次请求的用量。不写 history。
+async function summarize(state: State, callbacks: Callbacks, signal?: AbortSignal): Promise<{ messages: CompactOutput; usage: Usage }> {
     const reply = await ask(() => {
         const config = state.config
         const live = build(state, {})                                           // 每次尝试（含重试）整份现拼：配置、system、素材都读此刻的状态，媒体开关跟着最新配置走。
@@ -72,8 +80,8 @@ async function summarize(state: State, callbacks: Callbacks, signal?: AbortSigna
             system, messages,
             retry: options(config), signal,
         }
-    }, relay)
-    const summary = typeof reply.text === 'string' ? reply.text.trim() : ''
+    }, relay(state, callbacks, signal, true))
+    const summary = reply.text.trim()
     if (!summary) throw new Error('压缩失败：模型返回空总结')
     return { messages: [{ role: 'compact', content: summary, request: reply.request }], usage: reply.usage }
 }
