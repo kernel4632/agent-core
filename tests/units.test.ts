@@ -347,7 +347,7 @@ describe('utils', () => {
         expect(sent[0].content[0].providerOptions.anthropic).toEqual({ citations: true, cacheControl: { type: 'ephemeral' } })
     })
 
-    test('responses + reasoning send：关 store、请求加密思考，思考和正文发全文而不是 item_reference（本地模拟）', async () => {
+    test('responses 一律关 store、发全文而不是 item_reference；reasoning send 再请求加密思考（本地模拟）', async () => {
         const recorded = JSON.parse(await Bun.file(new URL('./fixtures/real/responses/gpt-sol-latest/text-generate.json', import.meta.url)).text())
         const answer = JSON.parse(recorded.exchanges[0].response.chunks.join(''))      // 真实回复，前面插一条带加密内容的思考条目
         answer.output.unshift({ type: 'reasoning', id: 'rs_2', encrypted_content: 'ENC2', summary: [] })
@@ -366,7 +366,7 @@ describe('utils', () => {
         expect([send.store, send.include]).toEqual([false, ['file_search_call.results', 'reasoning.encrypted_content']])
         expect(send.input[1]).toMatchObject({ type: 'reasoning', id: 'rs_1', encrypted_content: 'ENC', summary: [{ type: 'summary_text', text: '想过了' }] })
         expect(JSON.stringify(send.input)).not.toContain('item_reference')
-        expect([strip.store, strip.include, JSON.stringify(strip.input).includes('item_reference')]).toEqual([undefined, undefined, false]) // 默认 strip：不改 store
+        expect([strip.store, strip.include, JSON.stringify(strip.input).includes('item_reference')]).toEqual([false, ['reasoning.encrypted_content'], false]) // 默认 strip：同样关 store、发全文；AI SDK 见 store:false 会自己请求加密思考
     })
 
     test('chat 协议：工具结果里的图按多段内容发（role:tool + image_url），不再被转成 base64 文字；没开图片就只有占位文字、没有 base64（本地模拟）', async () => {

@@ -29,6 +29,10 @@
       }
      ],
      "max_output_tokens": 2000,
+     "store": false,
+     "include": [
+      "reasoning.encrypted_content"
+     ],
      "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/reasoning/v1:gpt-sol-latest:290873116282709081",
      "reasoning": {
       "effort": "low",

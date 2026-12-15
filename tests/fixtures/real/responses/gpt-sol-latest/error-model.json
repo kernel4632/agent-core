@@ -29,6 +29,7 @@
       }
      ],
      "max_output_tokens": 400,
+     "store": false,
      "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/error-model/v1:agent-core-no-such-model:290873116282709081",
      "stream": true
     }
@@ -80,6 +81,7 @@
       }
      ],
      "max_output_tokens": 400,
+     "store": false,
      "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/error-model/v1:agent-core-no-such-model:290873116282709081",
      "stream": true
     }

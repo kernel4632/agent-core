@@ -52,6 +52,7 @@
        }
       }
      },
+     "store": false,
      "prompt_cache_key": "agent:http://127.0.0.1:47304/responses/gpt-sol-latest/output/v1:gpt-sol-latest:290873116282709081",
      "stream": true
     }
