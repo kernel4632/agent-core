@@ -30,14 +30,14 @@ const MAX_PARTIAL = 1 << 20
 
 /*
 run：按文件头的规则并行执行 calls，返回与 calls 一一对应、顺序相同的结果。
-onOutput 把工具的实时输出带上 toolCallId 交给宿主。
+onOutput 把工具的实时输出带上 toolCallId 交给宿主；onRun 在一个调用真正开始执行时带上开始时刻。
 */
 export async function run(
     calls: ToolCall[],
     tools: Map<string, Tool>,
-    options: { signal?: AbortSignal; limit?: number; onOutput?: (output: { toolCallId: string; stream: 'stdout' | 'stderr'; data: string }) => unknown } = {},
+    options: { signal?: AbortSignal; limit?: number; onOutput?: (output: { toolCallId: string; stream: 'stdout' | 'stderr'; data: string }) => unknown; onRun?: (run: { toolCallId: string; toolName: string; start: number }) => unknown } = {},
 ): Promise<ToolResult[]> {
-    const { signal, limit, onOutput } = options
+    const { signal, limit, onOutput, onRun } = options
     return Promise.all(calls.map(async (call): Promise<ToolResult> => {   // Promise.all 的结果顺序就是 calls 的顺序。
         // 一个调用的失败结果：错误也写成 error-text 输出块，模型才能读到原因。
         const failed = (error: string, extra: Partial<ToolResult> = {}): ToolResult => ({ ...call, output: { type: 'error-text', value: error }, error, ...extra })
@@ -65,6 +65,7 @@ export async function run(
         // 停下的原因：stop() 优先于超时。没停下返回 null。
         const stopped = () => signal?.aborted ? failed(attach('工具执行已取消'), { cancelled: true }) : timeout?.aborted ? failed(attach(`工具执行超时（${tool.timeout}ms）`)) : null
         const start = Date.now()
+        void onRun?.({ toolCallId: call.toolCallId, toolName: call.toolName, start })   // 真正开始执行：只通知，不等宿主。
         try {
             const running = Promise.resolve().then(() => tool.run(call.input, { signal: stopper, toolCallId: call.toolCallId, onOutput: output }))
             running.catch(() => {})                                       // 被抛下的工具后来再失败，也不算未处理的拒绝。

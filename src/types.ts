@@ -240,7 +240,7 @@ export interface RequestError { kind: ErrorKind; message: string; statusCode?: n
 失败的尝试里已经冒出来的片段和调用作废（不会写进 history），宿主按 request-error 丢掉即可。
 每追加一条 history（用户输入、模型回复、工具结果、错误记录、压缩总结）就发一条会被等待的 message，带真实 id 的完整消息；重复的 error 不追加也不发。
 一次工具调用：tool-input-start → tool-input-delta…（供应商不分段时没有）→ tool-input-end → tool-call → request-end → message
-→ tool-approve（会被等待，带 deny；不调用就执行；无效调用没有）→ tool-output…（拒绝的没有）→ tool-result。
+→ tool-approve（会被等待，带 deny；不调用就执行；无效调用没有）→ tool-run（真正开始执行，带 start）→ tool-output…（拒绝的没有）→ tool-result。
 request-error 带 retry 表示等 delay 毫秒后重试（接着是新的 request-start），不带就是这次请求放弃了
 （最终失败、或上下文超长转去压缩）。用户 stop() 不发 request-error（那是操作，不是故障）。
 压缩：compact-start → 压缩模型自己的请求事件（都带 compact: true）→ compact-end（带诊断）；压缩失败时没有 compact-end。
@@ -258,6 +258,7 @@ export type Event =
     | { type: 'before-ask' } & Omit<BeforeAskEvent, 'type'>                                       // 会被等待：即将问模型，可 inject
     | { type: 'tool-call'; call: ToolCall }                                                       // 模型写完一个调用（request-end 之前）
     | ToolApproveEvent                                                                                // 会被等待：调用已写入 history，即将执行，可 deny
+    | { type: 'tool-run'; toolCallId: string; toolName: string; start: number }                  // 工具真正开始执行：开始时刻（绝对毫秒），和它的 tool-result.start 相同；没真正执行的调用没有这条
     | { type: 'tool-output'; toolCallId: string; stream: 'stdout' | 'stderr'; data: string }      // 工具的实时输出（context.onOutput；工具文件的输出自动转来）
     | { type: 'message'; message: Message }                                                       // 会被等待：刚写进 history 的完整消息（含真实 id）；重复的 error 不发
     | { type: 'tool-result'; result: ToolResult }                                                 // 工具结果（已写进 history；紧跟对应的 message）

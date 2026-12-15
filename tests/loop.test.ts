@@ -173,7 +173,7 @@ describe('工具执行', () => {
         const answer = await Agent.create({ model, tools: dir, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text-delta') text += event.text } })
         const first = types.slice(0, types.indexOf('step') + 1)
         // 流式片段和 tool-call 都在请求进行中冒出（request-end 之前）；assistant 写入后发 tool-approve（带 deny），不拒绝就执行
-        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input-delta', 'tool-input-delta', 'tool-input-end', 'tool-call', 'request-end', 'message', 'tool-approve', 'message', 'tool-result', 'step'])
+        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input-delta', 'tool-input-delta', 'tool-input-end', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-run', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-input-delta').map(event => event.delta).join('')).toBe('{"x":1}')
         const input = events.find(event => event.type === 'tool-input-start')
         expect(events.find(event => event.type === 'tool-input-end').end).toBeGreaterThanOrEqual(input.start)
@@ -198,7 +198,11 @@ describe('工具执行', () => {
         const ran = events.find(event => event.type === 'tool-result' && event.result.toolCallId === 'ok').result
         expect(ran.end).toBeGreaterThanOrEqual(ran.start)
         expect(parts.map(part => [part.toolCallId, part.start, part.end])).toEqual([['ok', ran.start, ran.end], ['no', undefined, undefined], ['bad', undefined, undefined]])
-        expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'before-ask', 'request-start', 'tool-call', 'tool-call', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-approve', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
+        // tool-run：只有真正执行的 ok 有，在 tool-approve 之后、tool-result 之前，start 和结果里的相同。
+        expect(events.filter(event => event.type === 'tool-run')).toEqual([{ type: 'tool-run', toolCallId: 'ok', toolName: 'a', start: ran.start }])
+        expect(types.indexOf('tool-run')).toBeGreaterThan(types.lastIndexOf('tool-approve'))
+        expect(types.indexOf('tool-run')).toBeLessThan(types.indexOf('tool-result'))
+        expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'before-ask', 'request-start', 'tool-call', 'tool-call', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-approve', 'tool-run', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-approve').map(event => event.toolCallId)).toEqual(['ok', 'no'])
         expect(events.find(event => event.type === 'tool-call' && event.call.toolCallId === 'bad').call.invalid).toBeString()
     })

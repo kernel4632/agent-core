@@ -154,7 +154,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 await tell(callbacks.onEvent, event, signal)
             }))
             const allowed = calls.filter(call => call.invalid === undefined && !signal.aborted && !denied.has(call.toolCallId))
-            const ran = await execute(allowed, tools, { signal, limit: state.config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }) })
+            const ran = await execute(allowed, tools, { signal, limit: state.config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }), onRun: run => void emit({ type: 'tool-run', ...run }) })
 
             // --- 7. 结果按调用顺序写回（被拒绝的写拒绝结果，被打断的写"已取消"）---
             const results: ToolResult[] = calls.map(call => allowed.includes(call)
