@@ -118,7 +118,7 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
     }
 
     // --- 5：交给 AI SDK 前只去掉我们自己的角色。compact 已折进 system，error 只给宿主看。
-    // id、request、思考块上的 start / end 由 AI SDK 自己丢掉，这里不删。
+    // id、request、思考块和工具结果上的 start / end 由 AI SDK 自己丢掉，这里不删。
     // 工具结果留在 history 原来的位置：本地结果在 tool 消息里，服务端结果在 assistant 里。
     // 思考是否回传仍由 ask 按 config.reasoning 处理，默认不发。
     const messages: ModelMessage[] = []

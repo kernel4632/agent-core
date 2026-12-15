@@ -191,7 +191,13 @@ describe('工具执行', () => {
         const { model } = script([{ calls: [{ name: 'a', id: 'ok' }, { name: 'a', id: 'no' }, { name: 'ghost', id: 'bad' }] }, { text: '好' }])
         const types: string[] = []
         const events: any[] = []
-        await Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { events.push(event); types.push(event.type); if (event.type === 'tool-approve' && event.toolCallId !== 'ok') event.deny() } })
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
+        await agent.send('hi', { onEvent: event => { events.push(event); types.push(event.type); if (event.type === 'tool-approve' && event.toolCallId !== 'ok') event.deny() } })
+        // 执行时间：只有真正执行过的 ok 带 start / end，事件和 history 一致；拒绝的 no、无效的 bad 没有。
+        const parts = agent.history.filter(message => message.role === 'tool').map(message => (message.content as any[])[0])
+        const ran = events.find(event => event.type === 'tool-result' && event.result.toolCallId === 'ok').result
+        expect(ran.end).toBeGreaterThanOrEqual(ran.start)
+        expect(parts.map(part => [part.toolCallId, part.start, part.end])).toEqual([['ok', ran.start, ran.end], ['no', undefined, undefined], ['bad', undefined, undefined]])
         expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'before-ask', 'request-start', 'tool-call', 'tool-call', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-approve', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-approve').map(event => event.toolCallId)).toEqual(['ok', 'no'])
         expect(events.find(event => event.type === 'tool-call' && event.call.toolCallId === 'bad').call.invalid).toBeString()

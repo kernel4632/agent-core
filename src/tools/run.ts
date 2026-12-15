@@ -15,6 +15,8 @@ run：执行一轮里模型发出的全部工具调用。全部并行、不设�
 - 失败（取消、超时、抛错）时把工具已经通过 onOutput 产出的内容放在原因前面，模型能看到它跑到了哪一步；
 - 名字找不到（模型编的、或这一轮刚被宿主删掉）：返回 error 结果，告诉模型这个工具不存在；
 - 不合法的调用（call.invalid）和被宿主在 tool-approve 拒绝的调用不会进到这里：loop 已经直接写了结果；
+- 真正开始执行的调用带 start / end（绝对毫秒，同 RequestRecord.start）：开始执行、拿到结果或被打断的时刻；
+  不存在、开始前就取消的调用没跑过，不带时间；
 - 永远不抛错：工具的错都是结果，写进 history 交给模型。
 导入：同目录 shape。
 */
@@ -62,14 +64,16 @@ export async function run(
         const ended = new Promise<never>((_, reject) => { quit = () => reject(stopper.reason); stopper.addEventListener('abort', quit, { once: true }) })
         // 停下的原因：stop() 优先于超时。没停下返回 null。
         const stopped = () => signal?.aborted ? failed(attach('工具执行已取消'), { cancelled: true }) : timeout?.aborted ? failed(attach(`工具执行超时（${tool.timeout}ms）`)) : null
+        const start = Date.now()
         try {
             const running = Promise.resolve().then(() => tool.run(call.input, { signal: stopper, toolCallId: call.toolCallId, onOutput: output }))
             running.catch(() => {})                                       // 被抛下的工具后来再失败，也不算未处理的拒绝。
             const value = await Promise.race([running, ended])
+            const end = Date.now()
             const shaped = await shape(value, { limit, toModelOutput: tool.toModelOutput, input: call.input, toolCallId: call.toolCallId })
-            return { ...call, output: shaped.output, ...(shaped.stop ? { stop: true } : {}) }
+            return { ...call, output: shaped.output, ...(shaped.stop ? { stop: true } : {}), start, end }
         } catch (error) {
-            return stopped() ?? failed(attach((error as Error)?.message || String(error)))
+            return { ...(stopped() ?? failed(attach((error as Error)?.message || String(error)))), start, end: Date.now() }
         } finally {
             done = true
             stopper.removeEventListener('abort', quit)

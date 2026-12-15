@@ -163,7 +163,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 : signal.aborted ? { ...call, output: { type: 'error-text' as const, value: '工具执行已取消' }, error: '工具执行已取消', cancelled: true }
                 : { ...call, output: { type: 'execution-denied' as const, reason: denied.get(call.toolCallId) || '工具执行被用户拒绝' } })
             for (const result of results) {
-                await record(state.history, { role: 'tool', content: [{ type: 'tool-result', toolCallId: result.toolCallId, toolName: result.toolName, output: result.output as any }] }, callbacks.onEvent)
+                await record(state.history, { role: 'tool', content: [{ type: 'tool-result', toolCallId: result.toolCallId, toolName: result.toolName, output: result.output as any, ...(result.start !== undefined ? { start: result.start, end: result.end } : {}) }] }, callbacks.onEvent)
                 void emit({ type: 'tool-result', result })
             }
             await emit({ type: 'step', step, reply, results })

@@ -144,6 +144,8 @@ export interface ToolResult extends ToolCall {
     error?: string
     stop?: boolean
     cancelled?: boolean   // 被 stop() 打断：补一条"已取消"，保证 history 不坏
+    start?: number        // 开始执行的时刻（绝对毫秒，同 RequestRecord.start）；没真正执行过的调用没有
+    end?: number          // 拿到结果或被打断的时刻；也写进 history 的 tool-result 块，宿主刷新后仍能算耗时
 }
 
 // ---------- 4. 问模型 ----------
