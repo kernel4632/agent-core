@@ -154,7 +154,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 await tell(callbacks.onEvent, event, signal)
             }))
             const allowed = calls.filter(call => call.invalid === undefined && !signal.aborted && !denied.has(call.toolCallId))
-            const ran = await execute(allowed, tools, { signal, limit: state.config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }), onRun: run => void emit({ type: 'tool-run', ...run }) })
+            const ran = await execute(allowed, tools, { signal, limit: state.config.maxToolOutput, onOutput: output => void emit({ type: 'tool-output', ...output }), onRun: run => void emit({ type: 'tool-run', ...run }), onResult: result => void emit({ type: 'tool-result', result }) })
 
             // --- 7. 结果按调用顺序写回（被拒绝的写拒绝结果，被打断的写"已取消"）---
             const results: ToolResult[] = calls.map(call => allowed.includes(call)
@@ -164,7 +164,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 : { ...call, output: { type: 'execution-denied' as const, reason: denied.get(call.toolCallId) || '工具执行被用户拒绝' } })
             for (const result of results) {
                 await record(state.history, { role: 'tool', content: [{ type: 'tool-result', toolCallId: result.toolCallId, toolName: result.toolName, output: result.output as any, ...(result.start !== undefined ? { start: result.start, end: result.end } : {}) }] }, callbacks.onEvent)
-                void emit({ type: 'tool-result', result })
+                if (!allowed.some(call => call.toolCallId === result.toolCallId)) void emit({ type: 'tool-result', result })   // 执行过的已经在完成那一刻发过了；没执行的（拒绝、无效、开始前取消）在这里发。
             }
             await emit({ type: 'step', step, reply, results })
             if (signal.aborted) throw cancelled()                       // 结果已经写完，history 是完整的，再按取消抛出。

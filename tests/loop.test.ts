@@ -148,6 +148,16 @@ describe('工具执行', () => {
         expect(results(agent.history).map(part => part.toolCallId)).toEqual(['s', 'f', 's2'])
     })
 
+    test('并发工具：每个工具一完成就发 tool-result，不等最慢的；history 仍按调用顺序写，tool-result 不重复', async () => {
+        const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(400); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
+        const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'fast', id: 'f' }] }, { text: '完' }])
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
+        const seen: string[] = []
+        await agent.send('hi', { onEvent: event => { if (event.type === 'tool-result') seen.push(`result:${event.result.toolCallId}`); if (event.type === 'message' && event.message.role === 'tool') seen.push(`message:${(event.message.content as any[])[0].toolCallId}`) } })
+        expect(seen).toEqual(['result:f', 'result:s', 'message:s', 'message:f'])
+        expect(results(agent.history).map(part => part.toolCallId)).toEqual(['s', 'f'])
+    })
+
     test('tool-call.deny 写拒绝结果（可带原因），不调用则放行，工具不执行', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }, { text: '好' }])
@@ -173,7 +183,7 @@ describe('工具执行', () => {
         const answer = await Agent.create({ model, tools: dir, loop: { idleRounds: 1 } }).send('hi', { onEvent: event => { types.push(event.type); events.push(event); if (event.type === 'text-delta') text += event.text } })
         const first = types.slice(0, types.indexOf('step') + 1)
         // 流式片段和 tool-call 都在请求进行中冒出（request-end 之前）；assistant 写入后发 tool-approve（带 deny），不拒绝就执行
-        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input-delta', 'tool-input-delta', 'tool-input-end', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-run', 'message', 'tool-result', 'step'])
+        expect(first).toEqual(['message', 'before-ask', 'request-start', 'tool-input-start', 'tool-input-delta', 'tool-input-delta', 'tool-input-end', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-run', 'tool-result', 'message', 'step'])
         expect(events.filter(event => event.type === 'tool-input-delta').map(event => event.delta).join('')).toBe('{"x":1}')
         const input = events.find(event => event.type === 'tool-input-start')
         expect(events.find(event => event.type === 'tool-input-end').end).toBeGreaterThanOrEqual(input.start)
@@ -202,7 +212,7 @@ describe('工具执行', () => {
         expect(events.filter(event => event.type === 'tool-run')).toEqual([{ type: 'tool-run', toolCallId: 'ok', toolName: 'a', start: ran.start }])
         expect(types.indexOf('tool-run')).toBeGreaterThan(types.lastIndexOf('tool-approve'))
         expect(types.indexOf('tool-run')).toBeLessThan(types.indexOf('tool-result'))
-        expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'before-ask', 'request-start', 'tool-call', 'tool-call', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-approve', 'tool-run', 'message', 'tool-result', 'message', 'tool-result', 'message', 'tool-result', 'step'])
+        expect(types.slice(0, types.indexOf('step') + 1)).toEqual(['message', 'before-ask', 'request-start', 'tool-call', 'tool-call', 'tool-call', 'request-end', 'message', 'tool-approve', 'tool-approve', 'tool-run', 'tool-result', 'message', 'message', 'tool-result', 'message', 'tool-result', 'step'])
         expect(events.filter(event => event.type === 'tool-approve').map(event => event.toolCallId)).toEqual(['ok', 'no'])
         expect(events.find(event => event.type === 'tool-call' && event.call.toolCallId === 'bad').call.invalid).toBeString()
     })
@@ -463,8 +473,8 @@ describe('回调与诊断', () => {
             },
         })
         expect(answer).toMatchObject({ reason: 'no-tool', text: '好', steps: 2 })
-        // message 被等待：assistant 写入后才 tool-approve，tool 写入后才 tool-result
-        expect(order).toEqual(['message:user', 'message:assistant', 'run', 'message:tool', 'result', 'step1', 'message:assistant', 'step2'])
+        // message 被等待：assistant 写入后才 tool-approve；执行过的工具一完成就发 tool-result，tool 结果按调用顺序写进 history 在它之后
+        expect(order).toEqual(['message:user', 'message:assistant', 'run', 'result', 'message:tool', 'step1', 'message:assistant', 'step2'])
     })
 
     test('无效调用（工具不存在）不执行、没有 tool-approve，写"调用无效"结果；有效调用可 deny', async () => {

@@ -323,7 +323,7 @@ flowchart TD
 | `tool-run` | `toolCallId, toolName, start` | 工具真正开始执行：`start` 是开始时刻（绝对毫秒），和它的 `tool-result` 里 `result.start` 相同。被拒绝、无效、开始前取消、工具不存在的调用没有这条 |
 | `tool-output` | `toolCallId, stream, data` | 工具的实时输出：`run` 里调的 `onOutput`；文件工具的 stdout / stderr 自动转来 |
 | `message` | `message` | **会被等待**：刚写进 history 的完整消息（含真实 `id`）。`send` 的用户输入、模型回复、工具结果、错误记录、压缩总结都会来一条；与上一条相同的 error 不追加也不发。宿主可按这条在界面上展示真实消息；落盘请等 `step`（单条 assistant 可能还带着没结果的调用，那时的 history 还不能直接发给模型） |
-| `tool-result` | `result` | 工具结果（已写进 history，紧跟对应的 `message`）。真正执行过的带 `start` / `end`（绝对毫秒），history 的 tool-result 块里也有，耗时 = `end - start`；拒绝、无效、没开始就取消的没有 |
+| `tool-result` | `result` | 工具结果。执行过的调用在它完成的那一刻就发，不等同一轮其它并发调用；没执行的（拒绝、无效、开始前取消）在结果写进 history 后发。真正执行过的带 `start` / `end`（绝对毫秒），history 的 tool-result 块里也有，耗时 = `end - start`；拒绝、无效、没开始就取消的没有 |
 | `step` | `step, reply, results` | **会被等待**：这一轮的回复和所有工具结果都已写进 history，此刻的 history 可以直接发给模型，适合落盘 |
 | `compact-start` | `reason` | 开始压缩：`'auto'`（估算到阈值）/ `'overflow'`（模型报超长）/ `'manual'` |
 | `compact-end` | `reason, summary, before, after, budget, compactThreshold, ratio, ratioSource, chars, media, usage` | 压缩完成，总结已写进 history；其余是压缩前的估算诊断 |
@@ -334,7 +334,7 @@ flowchart TD
 失败那次尝试里已经冒出来的片段和调用作废（不进 history），按 `request-error` 丢掉即可。
 
 **一次工具调用从生成到结果：** `before-ask`（可 `inject`）→ `request-start` → `tool-input-start` → `tool-input-delta`…（模型边写参数边冒出来）→ `tool-input-end` → `tool-call` → `request-end`
-→ `message`（assistant 已写入）→ `tool-approve`（可 `deny`；不调用就执行）→ `tool-run`（真正开始执行）→ `tool-output`… → `message`（tool 已写入）→ `tool-result` → 这一轮所有结果写完后 `step`。
+→ `message`（assistant 已写入）→ `tool-approve`（可 `deny`；不调用就执行）→ `tool-run`（真正开始执行）→ `tool-output`… → 每个执行过的调用完成时各发一条 `tool-result` → 全部完成后按调用顺序写 `message`（tool 已写入）→ 这一轮所有结果写完后 `step`。
 被拒绝的调用从 `tool-approve` 直接到 `message` / `tool-result`（拒绝结果）；无效调用没有 `tool-approve`，直接到 `message` / `tool-result`（"调用无效"）。
 有输入的 `send` 会先发一条用户消息的 `message`，再开始请求。
 

@@ -30,20 +30,21 @@ const MAX_PARTIAL = 1 << 20
 
 /*
 run：按文件头的规则并行执行 calls，返回与 calls 一一对应、顺序相同的结果。
-onOutput 把工具的实时输出带上 toolCallId 交给宿主；onRun 在一个调用真正开始执行时带上开始时刻。
+onOutput 把工具的实时输出带上 toolCallId 交给宿主；onRun 在一个调用真正开始执行时带上开始时刻；onResult 在一个调用拿到结果的那一刻调用，不等同一轮的其它调用。
 */
 export async function run(
     calls: ToolCall[],
     tools: Map<string, Tool>,
-    options: { signal?: AbortSignal; limit?: number; onOutput?: (output: { toolCallId: string; stream: 'stdout' | 'stderr'; data: string }) => unknown; onRun?: (run: { toolCallId: string; toolName: string; start: number }) => unknown } = {},
+    options: { signal?: AbortSignal; limit?: number; onOutput?: (output: { toolCallId: string; stream: 'stdout' | 'stderr'; data: string }) => unknown; onRun?: (run: { toolCallId: string; toolName: string; start: number }) => unknown; onResult?: (result: ToolResult) => unknown } = {},
 ): Promise<ToolResult[]> {
-    const { signal, limit, onOutput, onRun } = options
-    return Promise.all(calls.map(async (call): Promise<ToolResult> => {   // Promise.all 的结果顺序就是 calls 的顺序。
+    const { signal, limit, onOutput, onRun, onResult } = options
+    return Promise.all(calls.map(async (call): Promise<ToolResult> => {
+        const finish = (result: ToolResult) => { void onResult?.(result); return result }   // 这个调用一有结果就通知，并发的其它调用还没跑完也照发。Promise.all 的结果顺序就是 calls 的顺序。
         // 一个调用的失败结果：错误也写成 error-text 输出块，模型才能读到原因。
         const failed = (error: string, extra: Partial<ToolResult> = {}): ToolResult => ({ ...call, output: { type: 'error-text', value: error }, error, ...extra })
         const tool = tools.get(call.toolName)
-        if (!tool) return failed(`工具 ${call.toolName} 不存在（可能已被移除），请改用可用的工具`)
-        if (signal?.aborted) return failed('工具执行已取消', { cancelled: true })
+        if (!tool) return finish(failed(`工具 ${call.toolName} 不存在（可能已被移除），请改用可用的工具`))
+        if (signal?.aborted) return finish(failed('工具执行已取消', { cancelled: true }))
         // 头尾缓冲：头部攒满 70% 后只滚动保留尾部 30%，中间丢掉的字符数记在 dropped 里。
         const cap = limit !== undefined && Number.isFinite(limit) ? limit : MAX_PARTIAL
         let head = '', tail = '', dropped = 0, done = false
@@ -72,9 +73,9 @@ export async function run(
             const value = await Promise.race([running, ended])
             const end = Date.now()
             const shaped = await shape(value, { limit, toModelOutput: tool.toModelOutput, input: call.input, toolCallId: call.toolCallId })
-            return { ...call, output: shaped.output, ...(shaped.stop ? { stop: true } : {}), start, end }
+            return finish({ ...call, output: shaped.output, ...(shaped.stop ? { stop: true } : {}), start, end })
         } catch (error) {
-            return { ...(stopped() ?? failed(attach((error as Error)?.message || String(error)))), start, end: Date.now() }
+            return finish({ ...(stopped() ?? failed(attach((error as Error)?.message || String(error)))), start, end: Date.now() })
         } finally {
             done = true
             stopper.removeEventListener('abort', quit)
