@@ -186,7 +186,7 @@ export interface Usage { inputTokens: number; outputTokens: number; totalTokens:
 export interface Reply { text: string; reasoning: string; toolCalls: ToolCall[]; usage: Usage; request: RequestRecord; output?: unknown; messages: ModelMessage[] }
 
 // 错误分类：抛出的模型错误都带 kind，宿主按它分支。
-export type ErrorKind = 'aborted' | 'auth' | 'limit' | 'timeout' | 'server' | 'network' | 'request' | 'overflow' | 'unknown'
+export type ErrorKind = 'aborted' | 'auth' | 'limit' | 'timeout' | 'server' | 'network' | 'request' | 'overflow' | 'empty' | 'unknown'
 
 // ---------- 5. 回调与返回值 ----------
 

@@ -67,7 +67,7 @@ export function classify(error: unknown, timeout?: AbortSignal | null): ErrorKin
 }
 
 // kind 的中文说法：写进 history 的错误记录给人看。
-const LABEL: Record<ErrorKind, string> = { aborted: '已取消', auth: '鉴权失败', limit: '被限流', timeout: '超时', server: '服务端出错', network: '网络出错', request: '请求被拒', overflow: '上下文超长', unknown: '未知错误' }
+const LABEL: Record<ErrorKind, string> = { aborted: '已取消', auth: '鉴权失败', limit: '被限流', timeout: '超时', server: '服务端出错', network: '网络出错', request: '请求被拒', overflow: '上下文超长', empty: '空回复', unknown: '未知错误' }
 
 /*
 explain：把一次问模型的错误写成 history 草稿（role:'error'），loop 在每次重试前和最终失败时交给 history.append。

@@ -283,8 +283,10 @@ agent.tools = [...agent.tools, ...github]
 `reason` 为 `'finished'`（模型正常收尾 / 没有工具）、`'no-tool'`（连续不调工具）或 `'tool-stop'`（工具要求停止）。
 
 同一实例一次只跑一件事：新的 `send` / `compact` 会先停掉上一次并等它收尾。模型错误会抛出，带 `error.kind`
-（`aborted` / `auth` / `limit` / `timeout` / `server` / `network` / `request` / `overflow` / `unknown`），
+（`aborted` / `auth` / `limit` / `timeout` / `server` / `network` / `request` / `overflow` / `empty` / `unknown`），
 同时（连同每次重试前的错误）以 `role: 'error'` 记进 history，见上文 ④。重试默认不限次数。
+
+成功只看回复有没有内容：一次请求收完后（文字工具模式先从正文里读出调用），去掉空白的正文、思考、工具调用（含无效调用）、结构化输出一样都没有，就是空回复——即使 HTTP 200、没有 error 事件也一样。空回复按 `kind: 'empty'` 的请求出错处理：发 `request-error`、按配置重试、记进 history，不发 `request-end`，也不算一轮「没调工具」。流式、非流式相同。
 
 回调只剩一个：按次传入可选的 `onEvent`。通知和需要宿主作答的事都走事件；宿主通过事件对象上的方法作答（`e.deny()` / `e.inject()`），而不是靠返回值。
 抛错或返回被拒绝的 Promise 都不影响循环。返回 Promise 时，`message`、`before-ask`、`tool-approve`、`step` 会被等待，其余流式片段不等（不给模型输出加节流阀）。

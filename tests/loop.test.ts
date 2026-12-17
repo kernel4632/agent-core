@@ -696,3 +696,36 @@ describe('思考时间和服务器工具', () => {
     })
 })
 
+
+describe('空回复', () => {
+    test('流式、非流式：供应商什么都没给（或只有空白）算请求出错，kind empty，重试直到拿到内容，不计 idle', async () => {
+        for (const stream of [true, false]) {
+            const dir = await tools({ 'a.ts': tool('a', 'return 1') })
+            const { model, calls } = script([{}, { text: '\n  ' }, { text: '好' }])
+            const seen: any[] = []
+            const agent = Agent.create({ model, tools: dir, stream, retry: { baseDelay: 0 }, loop: { idleRounds: 1 } })
+            const answer = await agent.send('hi', { onEvent: event => { if (event.type === 'request-error' || event.type === 'request-end') seen.push(event) } })
+            expect(answer).toMatchObject({ reason: 'no-tool', text: '好' })
+            expect(calls.length).toBe(3)
+            const failed = seen.filter(event => event.type === 'request-error')
+            expect(failed).toHaveLength(2)
+            expect(failed[0]).toMatchObject({ error: { kind: 'empty' }, retry: { delay: 0 } })
+            expect(failed[0].error.message).toContain('供应商返回了空回复')
+            expect(seen.filter(event => event.type === 'request-end')).toHaveLength(1)   // 空回复那两次没有 request-end
+            expect(agent.history.filter(message => message.role === 'error')).toHaveLength(1)
+        }
+    })
+
+    test('不说话只调工具、只有思考、文字工具模式只写调用：都算有内容，不重试', async () => {
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
+        const only = script([{ calls: [{ name: 'a', id: 'a1' }] }, { text: '好' }])
+        await Agent.create({ model: only.model, tools: dir, retry: { baseDelay: 0 }, loop: { idleRounds: 1 } }).send('hi')
+        expect(only.calls.length).toBe(2)
+        const thought = script([{ reasoning: '想想' }, { text: '好' }])
+        await Agent.create({ model: thought.model, tools: dir, stream: false, retry: { baseDelay: 0 }, loop: { idleRounds: 2 } }).send('hi')   // 只有思考、没调工具：算一轮 idle，第二轮才结束
+        expect(thought.calls.length).toBe(2)
+        const texty = script([{ text: '<tool_call>{"name":"a","arguments":{"x":1}}</tool_call>' }, { text: '好' }])
+        await Agent.create({ model: texty.model, tools: dir, textTools: true, retry: { baseDelay: 0 }, loop: { idleRounds: 1 } }).send('hi')
+        expect(texty.calls.length).toBe(2)
+    })
+})

@@ -69,72 +69,81 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
                 ? Object.fromEntries(Object.entries(request.tools).map(([name, one]) => [name, tool({ description: one.description, inputSchema: jsonSchema(one.parameters as any) })]))
                 : undefined
 
+            let got: any                                                          // 这一次尝试收到的回复：流式、非流式都放这里，收完后统一判断是不是空回复。
             const start = Date.now()                                              // 计时只算成功的这一次尝试：失败的尝试各自记成 error。
             emit({ type: 'request-start', model, start, attempt })               // 这次尝试真正开始：宿主据此显示请求条。
             // --- 1. 翻译参数（每次尝试现拼：重试之间什么都不缓存）---
             const call = { ...configure(request, system, messages, Boolean(tools)), ...(tools ? { tools } : {}), abortSignal: signal } as any
             if (!stream) {
                 const done = await generateText(call)
-                return { text: done.text, reasoning: done.reasoningText ?? '', toolCalls: done.toolCalls, usage: done.usage, messages: done.responseMessages, output: call.output && !done.toolCalls.length ? done.output : undefined, start, duration: Date.now() - start }
-            }
-            const running = streamText(call)
-            const spans: { start: number; end?: number }[] = []   // 每个思考块的开始 / 结束，相对这次请求的 start
-            let open: 'text' | 'reasoning' | null = null, now = 0               // 正在推的段：种类一换（或出调用、收尾）先发上一段 -end，新一段先发 -start；now 是当前片段到达的时刻。
-            const close = () => { if (open) emit({ type: `${open}-end`, end: now }); open = null }
-            const piece = (kind: 'text' | 'reasoning', text: string) => { if (open !== kind) { close(); open = kind; emit({ type: `${kind}-start`, start: now }) } emit({ type: `${kind}-delta`, text }) }
-            // 文字工具模式的流式：all 是到目前为止的全部正文，sent 是已经推送或确认跳过的字符数。
-            let all = '', sent = 0
-            const flush = (done: boolean) => {
-                while (spec && sent < all.length) {
-                    const rest = all.slice(sent)
-                    const hold = rest.search(/[<`]/)                      // 只有 < 和 ` 可能开始一个调用。
-                    if (hold !== 0) { const free = hold < 0 ? rest : rest.slice(0, hold); piece('text', free); sent += free.length; continue }
-                    if (rest.startsWith('<tool_result')) return           // 模型编造的工具结果：从这里往后都不推（parse 也会丢掉）。
-                    const fence = rest[0] === '`'
-                    const name = fence ? '' : /^<([\w.-]*)/.exec(rest)![1]!
-                    const next = rest[name.length + 1]
-                    // 还可能是调用吗：``` 代码块；或 < 后面跟着 tool_call / 注册过的工具名（名字还没写完时按前缀判断）。
-                    const possible = fence ? (rest.length < 3 ? '```'.startsWith(rest) : rest.startsWith('```'))
-                        : next === undefined ? ['tool_call', 'tool_result', ...spec.names].some(one => one.startsWith(name))
-                        : next === '>' && (name === 'tool_call' || spec.names.includes(name))
-                    if (!possible) { piece('text', rest[0]!); sent += 1; continue }
-                    const close = fence ? rest.indexOf('```', 3) : rest.indexOf(`</${name}>`)
-                    if (close >= 0) {                                     // 块已闭合：是调用就跳过，不是就整段补推。
-                        const block = rest.slice(0, close + (fence ? 3 : name.length + 3))
-                        if (!parse(block, spec).calls.length) piece('text', block)
-                        sent += block.length
-                        continue
+                got = { text: done.text, reasoning: done.reasoningText ?? '', toolCalls: done.toolCalls, usage: done.usage, messages: done.responseMessages, output: call.output && !done.toolCalls.length ? done.output : undefined, start, duration: Date.now() - start }
+            } else {
+                const running = streamText(call)
+                const spans: { start: number; end?: number }[] = []   // 每个思考块的开始 / 结束，相对这次请求的 start
+                let open: 'text' | 'reasoning' | null = null, now = 0               // 正在推的段：种类一换（或出调用、收尾）先发上一段 -end，新一段先发 -start；now 是当前片段到达的时刻。
+                const close = () => { if (open) emit({ type: `${open}-end`, end: now }); open = null }
+                const piece = (kind: 'text' | 'reasoning', text: string) => { if (open !== kind) { close(); open = kind; emit({ type: `${kind}-start`, start: now }) } emit({ type: `${kind}-delta`, text }) }
+                // 文字工具模式的流式：all 是到目前为止的全部正文，sent 是已经推送或确认跳过的字符数。
+                let all = '', sent = 0
+                const flush = (done: boolean) => {
+                    while (spec && sent < all.length) {
+                        const rest = all.slice(sent)
+                        const hold = rest.search(/[<`]/)                      // 只有 < 和 ` 可能开始一个调用。
+                        if (hold !== 0) { const free = hold < 0 ? rest : rest.slice(0, hold); piece('text', free); sent += free.length; continue }
+                        if (rest.startsWith('<tool_result')) return           // 模型编造的工具结果：从这里往后都不推（parse 也会丢掉）。
+                        const fence = rest[0] === '`'
+                        const name = fence ? '' : /^<([\w.-]*)/.exec(rest)![1]!
+                        const next = rest[name.length + 1]
+                        // 还可能是调用吗：``` 代码块；或 < 后面跟着 tool_call / 注册过的工具名（名字还没写完时按前缀判断）。
+                        const possible = fence ? (rest.length < 3 ? '```'.startsWith(rest) : rest.startsWith('```'))
+                            : next === undefined ? ['tool_call', 'tool_result', ...spec.names].some(one => one.startsWith(name))
+                            : next === '>' && (name === 'tool_call' || spec.names.includes(name))
+                        if (!possible) { piece('text', rest[0]!); sent += 1; continue }
+                        const close = fence ? rest.indexOf('```', 3) : rest.indexOf(`</${name}>`)
+                        if (close >= 0) {                                     // 块已闭合：是调用就跳过，不是就整段补推。
+                            const block = rest.slice(0, close + (fence ? 3 : name.length + 3))
+                            if (!parse(block, spec).calls.length) piece('text', block)
+                            sent += block.length
+                            continue
+                        }
+                        if (!done) return                                     // 还没闭合：等后面的片段。
+                        if (!parse(rest, spec).calls.length) piece('text', rest) // 到结尾也没闭合：不是调用就补推。
+                        sent = all.length
                     }
-                    if (!done) return                                     // 还没闭合：等后面的片段。
-                    if (!parse(rest, spec).calls.length) piece('text', rest) // 到结尾也没闭合：不是调用就补推。
-                    sent = all.length
                 }
+                // 流中途出错时，AI SDK 会让所有"最后才结算"的 promise 一起 reject；没被 await 到的会变成未处理拒绝，
+                // Bun 会因此直接退出宿主进程（旧实现 issue #26）。先挂上兜底 catch，真正的错误仍在 await 处抛出。
+                for (const settled of [running.toolCalls, running.finishReason, running.usage, running.responseMessages, running.output]) (settled as any)?.catch?.(() => {})
+                let failure: unknown = null
+                const parts: string[] = []                                            // 推送过的正文片段
+                const thoughts: string[] = []                                         // 推送过的思考片段
+                let first: number | undefined                                         // 首字：第一个正文 / 思考 / 工具调用片段到达的耗时；和对应 -start 读的是同一次时钟
+                for await (const event of running.fullStream as AsyncIterable<any>) {
+                    now = Date.now(); if (first === undefined && /^(text-delta|reasoning-delta|tool-input-start|tool-call)$/.test(event.type)) first = now - start
+                    if (event.type === 'text-delta') { parts.push(event.text); if (spec) { all += event.text; flush(false) } else piece('text', event.text) }
+                    else if (event.type === 'reasoning-start') spans.push({ start: now - start })
+                    else if (event.type === 'reasoning-delta') { thoughts.push(event.text); piece('reasoning', event.text) }
+                    else if (event.type === 'reasoning-end') { const span = spans.findLast(one => one.end === undefined); if (span) span.end = now - start }
+                    else if (event.type === 'tool-input-start' && !spec) { close(); emit({ type: 'tool-input-start', toolCallId: event.id, toolName: event.toolName, start: now }) }
+                    else if (event.type === 'tool-input-delta' && !spec) emit({ type: 'tool-input-delta', toolCallId: event.id, delta: event.delta })
+                    else if (event.type === 'tool-input-end' && !spec) emit({ type: 'tool-input-end', toolCallId: event.id, end: now })
+                    else if (event.type === 'tool-call' && !spec) { close(); emit({ type: 'tool-call', call: { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input, ...(event.invalid ? { invalid: event.error?.message || '参数无法解析，或这个工具不存在' } : {}) } }) }
+                    else if (event.type === 'error') failure = event.error            // 供应商自己报的错是一个事件，不接住会被当成正常回答。
+                }
+                if (failure) throw failure                                            // 带着 statusCode 等字段先抛，别被换成丢了字段的二次错误。
+                now = Date.now(); flush(true); close()                                // 文字工具模式：把扣着、最后证明不是调用的正文补推；再收尾最后一段。
+                if (await running.finishReason === 'error') throw new Error('模型请求失败：供应商返回了错误但没有给出原因')
+                const toolCalls = await running.toolCalls
+                // 正文 / 思考全文就是推送过的片段拼起来（AI SDK 的 text / reasoningText 也是这样拼的），宿主拿它逐字核对。
+                got = { text: parts.join(''), reasoning: thoughts.join(''), toolCalls, usage: await running.usage, messages: await running.responseMessages, output: call.output && !toolCalls.length ? await running.output : undefined, start, first, duration: Date.now() - start, spans }
             }
-            // 流中途出错时，AI SDK 会让所有"最后才结算"的 promise 一起 reject；没被 await 到的会变成未处理拒绝，
-            // Bun 会因此直接退出宿主进程（旧实现 issue #26）。先挂上兜底 catch，真正的错误仍在 await 处抛出。
-            for (const settled of [running.toolCalls, running.finishReason, running.usage, running.responseMessages, running.output]) (settled as any)?.catch?.(() => {})
-            let failure: unknown = null
-            const parts: string[] = []                                            // 推送过的正文片段
-            const thoughts: string[] = []                                         // 推送过的思考片段
-            let first: number | undefined                                         // 首字：第一个正文 / 思考 / 工具调用片段到达的耗时；和对应 -start 读的是同一次时钟
-            for await (const event of running.fullStream as AsyncIterable<any>) {
-                now = Date.now(); if (first === undefined && /^(text-delta|reasoning-delta|tool-input-start|tool-call)$/.test(event.type)) first = now - start
-                if (event.type === 'text-delta') { parts.push(event.text); if (spec) { all += event.text; flush(false) } else piece('text', event.text) }
-                else if (event.type === 'reasoning-start') spans.push({ start: now - start })
-                else if (event.type === 'reasoning-delta') { thoughts.push(event.text); piece('reasoning', event.text) }
-                else if (event.type === 'reasoning-end') { const span = spans.findLast(one => one.end === undefined); if (span) span.end = now - start }
-                else if (event.type === 'tool-input-start' && !spec) { close(); emit({ type: 'tool-input-start', toolCallId: event.id, toolName: event.toolName, start: now }) }
-                else if (event.type === 'tool-input-delta' && !spec) emit({ type: 'tool-input-delta', toolCallId: event.id, delta: event.delta })
-                else if (event.type === 'tool-input-end' && !spec) emit({ type: 'tool-input-end', toolCallId: event.id, end: now })
-                else if (event.type === 'tool-call' && !spec) { close(); emit({ type: 'tool-call', call: { toolCallId: event.toolCallId, toolName: event.toolName, input: event.input, ...(event.invalid ? { invalid: event.error?.message || '参数无法解析，或这个工具不存在' } : {}) } }) }
-                else if (event.type === 'error') failure = event.error            // 供应商自己报的错是一个事件，不接住会被当成正常回答。
-            }
-            if (failure) throw failure                                            // 带着 statusCode 等字段先抛，别被换成丢了字段的二次错误。
-            now = Date.now(); flush(true); close()                                // 文字工具模式：把扣着、最后证明不是调用的正文补推；再收尾最后一段。
-            if (await running.finishReason === 'error') throw new Error('模型请求失败：供应商返回了错误但没有给出原因')
-            const toolCalls = await running.toolCalls
-            // 正文 / 思考全文就是推送过的片段拼起来（AI SDK 的 text / reasoningText 也是这样拼的），宿主拿它逐字核对。
-            return { text: parts.join(''), reasoning: thoughts.join(''), toolCalls, usage: await running.usage, messages: await running.responseMessages, output: call.output && !toolCalls.length ? await running.output : undefined, start, first, duration: Date.now() - start, spans }
+            // 空回复：供应商说成功，但收完后正文（去掉空白）、思考、工具调用、结构化输出一样都没有。
+            // 当成请求出错抛出，由 retry 按配置重试。
+            // 文字工具模式：调用写在正文里，这里先读出来；同时丢掉模型编造的工具结果，只剩它的回复算空。
+            const said = spec && typeof got.text === 'string' ? parse(got.text, spec) : { text: got.text ?? '', calls: [] }
+            const content = (got.toolCalls?.length ?? 0) || said.calls.length || said.text.trim()
+            if (!content && !(got.reasoning ?? '').trim() && got.output === undefined) throw Object.assign(new Error('供应商返回了空回复'), { kind: 'empty' })
+            return got
         }, { ...first.retry, signal: first.signal, onRetry: info => emit({ type: 'request-error', attempt: info.attempt, error: failed(info.error), retry: { delay: info.delay, ...(Number.isFinite(info.maxTries) ? { maxTries: info.maxTries } : {}) } }) })
 
         // --- 4. 文字工具：从回复文字里读回调用，改写成和原生调用完全一样的形状（history 只有一种格式）---
