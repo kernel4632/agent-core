@@ -76,6 +76,7 @@ export interface Config {
     provider?: Record<string, unknown>        // 原样透传给 AI SDK 的生成参数
     maxTokens?: number                        // 单次生成的最大输出 token
     maxToolOutput?: number                    // 单个工具结果最多保留多少字符；默认不截断（截断时保留开头 70% + 结尾 30%）
+    parallelTools?: boolean                   // 同一轮多个工具调用是否并行执行，默认 true；设 false 时按调用顺序逐个「审一个、跑一个」
     maxContextTokens?: number                 // 上下文预算，默认 128000；Infinity 关闭自动压缩
     compactThreshold?: number                 // 估算达到预算的这个比例就压缩，默认 0.8
     compact?: CompactFn                       // 自定义压缩：吃进 history，返回要追加的消息；不设则用内置总结压缩

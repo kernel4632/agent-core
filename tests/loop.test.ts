@@ -158,6 +158,61 @@ describe('工具执行', () => {
         expect(results(agent.history).map(part => part.toolCallId)).toEqual(['s', 'f'])
     })
 
+    test('parallelTools: false 按调用顺序逐个「审一个、跑一个」，前一个跑完才审下一个', async () => {
+        const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(150); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
+        const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'fast', id: 'f' }] }, { text: '完' }])
+        const agent = Agent.create({ model, tools: dir, stream: false, parallelTools: false, loop: { idleRounds: 1 } })
+        const order: string[] = []
+        await agent.send('hi', { onEvent: event => {
+            if (event.type === 'tool-approve') order.push(`approve:${event.toolCallId}`)
+            if (event.type === 'tool-run') order.push(`run:${event.toolCallId}`)
+            if (event.type === 'tool-result') order.push(`result:${event.result.toolCallId}`)
+        } })
+        expect(order).toEqual(['approve:s', 'run:s', 'result:s', 'approve:f', 'run:f', 'result:f'])
+        expect(results(agent.history).map(part => part.toolCallId)).toEqual(['s', 'f'])
+    })
+
+    test('parallelTools: false 时：前面被拒不影响后面照常执行；中途 stop() 不再审批和启动后续工具，已拒绝的保持拒绝', async () => {
+        const ran: string[] = []
+        const a = { name: 'a', description: 'a', parameters: { type: 'object' as const, properties: {} }, run: () => { ran.push('a'); return 'A' } }
+        const b = { name: 'b', description: 'b', parameters: { type: 'object' as const, properties: {} }, run: async () => { ran.push('b'); await Bun.sleep(500); return 'B' } }
+        const c = { name: 'c', description: 'c', parameters: { type: 'object' as const, properties: {} }, run: () => { ran.push('c'); return 'C' } }
+        const { model } = script([{ calls: [{ name: 'a', id: 'a1' }, { name: 'b', id: 'b1' }, { name: 'c', id: 'c1' }] }])
+        const agent = Agent.create({ model, tools: [a, b, c], stream: false, parallelTools: false, loop: { idleRounds: 1 } })
+        const approved: string[] = []
+        const running = agent.send('hi', { onEvent: event => {
+            if (event.type === 'tool-approve') {
+                approved.push(event.toolCallId)
+                if (event.toolCallId === 'a1') event.deny('不要A')
+            }
+            if (event.type === 'tool-run' && event.toolCallId === 'b1') setTimeout(() => void agent.stop(), 40)
+        } })
+        await expect(running).rejects.toMatchObject({ kind: 'aborted' })
+        expect(approved).toEqual(['a1', 'b1'])
+        expect(ran).toEqual(['b'])
+        const got = results(agent.history)
+        expect(got.map(part => part.toolCallId)).toEqual(['a1', 'b1', 'c1'])
+        expect(got[0].output).toEqual({ type: 'execution-denied', reason: '不要A' })
+        expect(got[1].output).toEqual({ type: 'error-text', value: '工具执行已取消' })
+        expect(got[2].output).toEqual({ type: 'error-text', value: '工具执行已取消' })
+    })
+
+    test('agent.config.parallelTools 改了下一轮立即生效', async () => {
+        const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(150); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
+        const { model } = script([
+            { calls: [{ name: 'slow', id: 's1' }, { name: 'fast', id: 'f1' }] },
+            { calls: [{ name: 'slow', id: 's2' }, { name: 'fast', id: 'f2' }] },
+            { text: '完' },
+        ])
+        const agent = Agent.create({ model, tools: dir, stream: false, parallelTools: false, loop: { idleRounds: 1 } })
+        const seen: string[] = []
+        await agent.send('hi', { onEvent: event => {
+            if (event.type === 'tool-result') seen.push(event.result.toolCallId)
+            if (event.type === 'step' && event.step === 1) agent.config.parallelTools = true
+        } })
+        expect(seen).toEqual(['s1', 'f1', 'f2', 's2'])
+    })
+
     test('tool-call.deny 写拒绝结果（可带原因），不调用则放行，工具不执行', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model } = script([{ calls: [{ name: 'a' }] }, { text: '好' }])

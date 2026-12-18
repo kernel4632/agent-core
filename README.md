@@ -86,7 +86,7 @@ flowchart TD
     C -->|否| B
     P --> B["问一次模型"]
     B --> D{"要调工具"}
-    D -->|要| E["并行执行"]
+    D -->|要| E["执行工具（默认并行）"]
     E --> F{"工具要求停止"}
     F -->|是| T["返回 tool-stop"]
     F -->|否| A
@@ -262,6 +262,7 @@ agent.tools = [...agent.tools, ...github]
 | `provider` | — | 原样透传给 AI SDK 的生成参数 |
 | `maxTokens` | — | 单次最大输出 token |
 | `maxToolOutput` | 不截断 | 单个工具结果最多保留多少字符（保留头 70%、尾 30%） |
+| `parallelTools` | `true` | 同一轮多个工具调用是否并行执行；设为 `false` 时按调用顺序逐个「审一个、跑一个」（前一个跑完再发下一个的 `tool-approve`） |
 | `includeUsage` | `true` | `chat` 协议流式时请求 usage（token 校准靠它）；不认 `stream_options` 的中转站设 `false` |
 | `maxContextTokens` | `128000` | 上下文预算；`Infinity` 关闭自动压缩 |
 | `compactThreshold` | `0.8` | 估算达到预算的这个比例就压缩 |
