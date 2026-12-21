@@ -2,15 +2,15 @@
 loop：唯一的编排者，也是整个项目里唯一写 history 的地方。自己不持有任何状态，状态都从参数 state 拿。
 
 调用示例（只在 agent.ts 里）：
-    const answer = await run(state, callbacks)              // send：跑到结束，返回 { reason, text, steps, usage, output }
+    const answer = await run(state, callbacks)              // send：跑到结束，返回 { reason, text, steps, usage }
 压缩本身在同目录的 compact.ts（agent.compact() 直接用它）；这里只决定"何时压"。
 run 的一轮（循环直到 decide 说结束，不设最大轮数）：
 1. 现读工具：agent.tools 里的每个工具对象过一遍 tools/shape.verify，拿到这一刻的快照（getter 也在这时读，文件改了就是新值），
    不合格的（含坏工具文件）和重名的跳过并发 warning（同一条只警告一次），合成工具描述表；每次尝试发给模型前再读一次；
-2. context/build 现拼上下文；over 为 true 就调 compact('auto') 后重新 build——"何时压"只在这里判断一处；
+2. context/build 现拼上下文。估算超限，或 history 最后一条是模型报的上下文超长，就调 compact，然后回到第 1 步重新拼、重新判断。压缩请求出错时，错误已记进 history，这一轮结束并回到第 1 步。还超就再压，直到装得下才问模型；
 3. 每次问模型前发 before-ask（会被等待）：宿主可 e.inject(文字或消息)，连同上一轮 decide 的提醒，只挂在这一次请求上，不写 history；
 4. model/ask 问模型（请求事件原样转给 onEvent，tool-call 在流里当场发出）；拿到真实 usage 后校准 state.ratios；
-   模型报 kind 'overflow' 时强制 compact('overflow') 一次再重发，最多 3 次；
+   请求最终失败时，错误已记进 history，这一轮结束并回到第 1 步；若是上下文超长，回到开头后第 2 步看到最后一条是这条超长错误，就走压缩；
    每条 request-error 都先追加一条 role:'error' 再转给宿主，相同的不重复；用户 stop() 不记；
 5. 把回复（assistant 消息）追加进 history，并挂上 ask 给的请求记录 request；
 6. 工具审批与执行：parallelTools 默认 true（全部一起 tool-approve、审完并行跑）；设 false 时按调用顺序逐个「审一个、跑一个」；
@@ -25,7 +25,7 @@ stop() 时 state.internal.controller 被 abort：ask 抛 kind 'aborted'，run �
 
 import type { JSONSchema7, ModelMessage } from 'ai'
 import type { Answer, AskRequest, Callbacks, Draft, Event, Reply, State, Tool, ToolResult, Usage } from '../types.ts'
-import { decide, DEFAULT_IDLE_REMINDER } from './decide.ts'
+import { decide } from './decide.ts'
 import { compact, empty, relay } from './compact.ts'
 import { build } from '../context/build.ts'
 import { ask } from '../model/ask.ts'
@@ -33,11 +33,9 @@ import { verify } from '../tools/shape.ts'
 import { run as execute } from '../tools/run.ts'
 import { record, unanswered } from '../history.ts'
 import { calibrate } from '../utils/tokens.ts'
-import { cancelled, classify, tell } from '../utils/errors.ts'
+import { cancelled, tell } from '../utils/errors.ts'
 import { options } from '../utils/retry.ts'
 
-// 上下文超长时最多"压缩后重发"几次（照抄 Roo Code 的 MAX_CONTEXT_WINDOW_RETRIES）。
-export const OVERFLOW_RETRIES = 3
 
 // 把一次请求的用量加进合计（run 和 compact 都要累加，所以抽出来）。
 function add(total: Usage, usage: Usage): void {
@@ -53,7 +51,7 @@ run：按文件头的八步跑完一次 send，返回最终结果。
 
 - 每一笔请求（含每次重试）前都从 state 现读 config / tools / history 整份重拼（含 messages，媒体开关等也一起跟上），宿主运行中改它们，下一笔就生效；
 - 宿主回调一律经 utils/errors.tell 调用：回调抛错或返回被拒绝的 Promise 都不影响循环；message / tool-approve / step / before-ask 会等它跑完；
-- 返回的 text 是最后一次模型回复的正文，steps 是这次 run 问了模型几轮，usage 是全部请求（含压缩请求）的合计，output 是结构化输出（config.output 有值时）；和回调里实时给出的内容一致；
+- 返回的 text 是最后一次模型回复的正文，steps 是这次 run 问了模型几轮，usage 是全部请求（含压缩请求）的合计；和回调里实时给出的内容一致；
 - 连续不调工具的计数 idle、提醒文字、用量合计都是这次调用的局部变量，不进 state。
 */
 export async function run(state: State, callbacks: Callbacks = {}): Promise<Answer> {
@@ -86,58 +84,61 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
                 }
             }
             readTools()
-            // --- 2. 现拼上下文；超长就压一次再拼（每轮最多压一次：压完仍超长通常是压不动了，循环压只会烧钱）---
-            let built = build(state, schemas, callbacks.onEvent)
-            if (built.over) { add(usage, (await compact(state, callbacks, 'auto')).usage); built = build(state, schemas, callbacks.onEvent) }
+            // --- 2. 现拼上下文。估算超限，或最后一条是模型报的上下文超长，就压前面一段，然后回到开头再判断 ---
+            const built = build(state, schemas, callbacks.onEvent)
+            const tail = state.history.at(-1)
+            const overflow = tail?.role === 'error' && (tail.request as { kind?: string } | undefined)?.kind === 'overflow'
+            if (built.over || overflow) {
+                try {
+                    add(usage, (await compact(state, callbacks, overflow ? 'overflow' : 'auto')).usage)
+                } catch { if (signal.aborted) throw cancelled() }   // 压缩请求出错：错误已记进 history。这一轮结束，回到开头。
+                continue
+            }
 
             // --- 3–4. 每次问模型前发 before-ask（可 inject）；ask 的事件原样转给宿主 ---
             const relayed = relay(state, callbacks, signal, false)
-            let reply: Reply, sent!: AskRequest, pending = reminder   // sent：最近一次实际发出的请求，校准用它
+            let reply!: Reply, sent!: AskRequest                          // sent：最近一次实际发出的请求，校准用它
+            const kept = reminder                                         // 请求出错回到开头时，提醒还要挂在下一次请求上
+            let failed = false
             reminder = ''
-            for (let attempt = 0; ; attempt += 1) {
-                const extras: ModelMessage[] = []
-                const texts: string[] = pending ? [pending] : []
-                pending = ''
-                if (!signal.aborted) {
-                    await tell(callbacks.onEvent, {
-                            type: 'before-ask',
-                            tokens: built.tokens, budget: built.budget, compactThreshold: built.threshold,
-                            ratio: built.ratio, ratioSource: built.ratioSource,
-                            inject(value) {
-                                if (typeof value === 'string') { const text = value.trim(); if (text) texts.push(text) }
-                                else if (value) extras.push(value)
-                            },
-                    }, signal)
-                }
-                if (signal.aborted) throw cancelled()
-                const prompt = texts.join('\n\n')
-                // 每一笔请求（含重试）整份现拼：config、system、工具表、messages 都读此刻的状态，媒体开关等跟着最新配置走；只有这一轮的提醒和 before-ask 注入是定下来的。
-                const assemble = (): AskRequest => {
-                    const config = state.config
-                    readTools()
-                    const live = build(state, schemas, callbacks.onEvent)
-                    // requireUserEnd 端点（Gemini 及部分中转站）拒收 assistant 收尾的对话：没有提醒、没有注入、末尾是 assistant 时补无工具调用提醒，与提醒同一待遇，不写进 history。
-                    const trailing = !prompt && !extras.length && config.requireUserEnd && live.messages.at(-1)?.role === 'assistant'
-                    const messages: ModelMessage[] = [...live.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : []), ...(trailing ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: config.loop?.idleReminder ?? DEFAULT_IDLE_REMINDER }] }] : [])]
-                    return sent = {
-                        model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
-                        cache: config.cache, provider: config.provider, maxTokens: config.maxTokens, stream: config.stream, includeUsage: config.includeUsage,
-                        output: config.output, textTools: config.textTools, reasoning: config.reasoning,
-                        system: live.system, messages, tools: Object.keys(schemas).length ? schemas : undefined,
-                        retry: options(config), signal,
-                    }
-                }
-                try {
-                    reply = await ask(assemble, relayed)
-                    calibrate(state.ratios, reply.request.model, { system: sent.system, messages: sent.messages, tools: schemas }, reply.usage.inputTokens) // 用最近一次真正发出的内容，校准才对得上。
-                    break
-                } catch (error) {
-                    if (signal.aborted) throw cancelled()
-                    if (attempt >= OVERFLOW_RETRIES || classify(error) !== 'overflow') throw error
-                    add(usage, (await compact(state, callbacks, 'overflow')).usage)
-                    built = build(state, schemas, callbacks.onEvent)
+            const extras: ModelMessage[] = []
+            const texts: string[] = kept ? [kept] : []
+            if (!signal.aborted) {
+                await tell(callbacks.onEvent, {
+                    type: 'before-ask',
+                    tokens: built.tokens, budget: built.budget, compactThreshold: built.threshold,
+                    ratio: built.ratio, ratioSource: built.ratioSource,
+                    inject(value) {
+                        if (typeof value === 'string') { const text = value.trim(); if (text) texts.push(text) }
+                        else if (value) extras.push(value)
+                    },
+                }, signal)
+            }
+            if (signal.aborted) throw cancelled()
+            const prompt = texts.join('\n\n')
+            // 每一笔请求（含重试）整份现拼：config、system、工具表、messages 都读此刻的状态，媒体开关等跟着最新配置走；只有这一轮的提醒和 before-ask 注入是定下来的。
+            const assemble = (): AskRequest => {
+                const config = state.config
+                readTools()
+                const live = build(state, schemas, callbacks.onEvent)
+                const messages: ModelMessage[] = [...live.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : [])]
+                return sent = {
+                    model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
+                    cache: config.cache, provider: config.provider, maxTokens: config.maxTokens, stream: config.stream, includeUsage: config.includeUsage,
+                    textTools: config.textTools, reasoning: config.reasoning,
+                    system: live.system, messages, tools: Object.keys(schemas).length ? schemas : undefined,
+                    retry: options(config), signal,
                 }
             }
+            try {
+                reply = await ask(assemble, relayed)
+                calibrate(state.ratios, reply.request.model, { system: sent.system, messages: sent.messages, tools: schemas }, reply.usage.inputTokens) // 用最近一次真正发出的内容，校准才对得上。
+            } catch {
+                if (signal.aborted) throw cancelled()
+                // 请求出错：错误已记进 history。这一轮结束，回到开头。
+                failed = true
+            }
+            if (failed) { reminder = kept; continue }
             step += 1
             add(usage, reply.usage)
 
@@ -184,8 +185,8 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
 
             // --- 8. 判断继续、提醒还是结束 ---
             idle = reply.toolCalls.length ? 0 : idle + 1
-            const decision = decide({ reply, results, idle, hasTools: Object.keys(schemas).length > 0 }, state.config)
-            if (decision.action === 'end') return { reason: decision.reason, text: reply.text, steps: step, usage: { ...usage }, ...(reply.output !== undefined ? { output: reply.output } : {}) }
+            const decision = decide({ reply, results, idle }, state.config)
+            if (decision.action === 'end') return { reason: decision.reason, text: reply.text, steps: step, usage: { ...usage } }
             if (decision.action === 'remind') reminder = decision.reminder
         }
     } finally {

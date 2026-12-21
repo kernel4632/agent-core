@@ -10,7 +10,6 @@
 import { describe, expect, test, afterAll } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { Output, jsonSchema } from 'ai'
 import { Agent } from '../index.ts'
 import type { AskRequest, Config, Event } from '../src/types.ts'
 import { start, type Relay } from '../scripts/relay.ts'
@@ -23,12 +22,12 @@ const WAIT = RECORD ? 1_800_000 : 20_000                                   // ge
 
 const NAMES = ['claude-opus-latest', 'gemini-flash-latest', 'glm-flash-latest', 'gpt-sol-latest']
 // cache：这个中转站上实测的缓存表现（read 第二次读到缓存 / write 只看到写入，读不到——请求被路由到不同账号 / none 不报缓存）；
-// noSchema：中转站不转发结构化输出的 schema（gemini 实录）；toolTokens：文字工具场景的输出上限（gemini 思考常吃掉 300+，400 会把调用截断）。
+// toolTokens：文字工具场景的输出上限（gemini 思考常吃掉 300+，400 会把调用截断）。
 // thinking：思考怎么回来（text 有文字 / signature 只有签名没有文字，claude-opus 实录 / none 只计 reasoning_tokens，不回摘要，gpt-sol 实录）。
-type Target = { model: string; protocol: 'chat' | 'responses' | 'anthropic' | 'gemini'; base: string; port: number; think?: Record<string, unknown>; cache?: 'read' | 'write' | 'none'; noSchema?: boolean; toolTokens?: number; thinking?: 'text' | 'signature' | 'none' }
+type Target = { model: string; protocol: 'chat' | 'responses' | 'anthropic' | 'gemini'; base: string; port: number; think?: Record<string, unknown>; cache?: 'read' | 'write' | 'none'; toolTokens?: number; thinking?: 'text' | 'signature' | 'none' }
 const MODELS: Target[] = [
     { model: 'claude-opus-latest', protocol: 'anthropic', base: '/v1', port: 47301, think: { anthropic: { thinking: { type: 'enabled', budgetTokens: 1024 } } }, cache: 'write', thinking: 'signature' },
-    { model: 'gemini-flash-latest', protocol: 'gemini', base: '/v1beta', port: 47302, think: { google: { thinkingConfig: { includeThoughts: true } } }, noSchema: true, toolTokens: 2000 },
+    { model: 'gemini-flash-latest', protocol: 'gemini', base: '/v1beta', port: 47302, think: { google: { thinkingConfig: { includeThoughts: true } } }, toolTokens: 2000 },
     { model: 'glm-flash-latest', protocol: 'chat', base: '/v1', port: 47303, cache: 'none' },
     { model: 'gpt-sol-latest', protocol: 'responses', base: '/v1', port: 47304, think: { openai: { forceReasoning: true, reasoningEffort: 'low', reasoningSummary: 'auto' } }, cache: 'read', thinking: 'none' },
 ].filter(one => !ONLY || ONLY.includes(one.model)) as Target[]
@@ -141,13 +140,6 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
         expect(joined('text')).not.toContain('<tool_call')                             // 调用文字不推给宿主
     }, WAIT)
 
-    test('output：结构化输出', async () => {
-        const output = Output.object({ schema: jsonSchema<{ city: string; country: string }>({ type: 'object', properties: { city: { type: 'string' }, country: { type: 'string' } }, required: ['city', 'country'], additionalProperties: false }) })
-        const pending = Agent.LLM.ask(request(m, 'output', { output, messages: user('中国的首都是哪个城市？按格式回答') }))
-        if (m.noSchema) return void expect(await kindOf(pending)).toBe('unknown')     // 中转站不转 responseSchema：模型回纯文字，解析失败归 unknown
-        expect(((await pending).output as any)?.city).toContain('北京')
-    }, WAIT)
-
     test('image：图片输入', async () => {
         const agent = Agent.create(config(m, 'image', { media: { image: true } }))
         const image = new Uint8Array(readFileSync(join(import.meta.dir, 'fixtures', 'real', 'red.png')))
@@ -180,7 +172,8 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
     // 出错写进 history：retryMaxTries 1 截住默认的无限重试，重试前和最终失败各记一条（内容相同只记一条）；中转站对不存在的模型回 503，归 server。
     for (const [scenario, extra, kind, status] of [['error-auth', { apiKey: 'sk-wrong-key-for-agent-core-test' }, 'auth', 401], ['error-model', { model: 'agent-core-no-such-model' }, 'server', 503]] as const) test(`${scenario}：分类为 ${kind}，错误记进 history`, async () => {
         const agent = Agent.create({ ...config(m, scenario), ...extra })
-        expect(await kindOf(agent.send('hi'))).toBe(kind)
+        const pending = agent.send('hi', { onEvent: event => { if (event.type === 'request-error' && !event.retry) void agent.stop() } })
+        expect(await kindOf(pending)).toBe('aborted')
         const errors = agent.history.filter(one => one.role === 'error') as any[]
         expect(errors.length > 0 && errors.every(one => one.content.includes(`HTTP ${status}`) && one.request.kind === kind && one.request.statusCode === status)).toBe(true)
         expect([errors.length, errors[0].request.attempt, errors[1].request.final, errors[1].content.includes('request id')]).toEqual([2, 1, true, true]) // 原话含 request id，两条不重样

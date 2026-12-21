@@ -13,6 +13,6 @@ export type {
     Message, AssistantMessage, CompactMessage, ErrorMessage, RequestRecord, Draft, Role,
     Tool, ToolContext, ToolCall, ToolResult,
     AskRequest, Reply, RetryOptions, RetryFilter, ErrorKind,
-    Protocol, ModelInput, MediaSwitch, ReasoningMode, ContextKeep, CacheOption,
+    Protocol, ModelInput, MediaSwitch, ReasoningMode, CompactModel, CacheOption,
     LoopOptions, CompactFn, CompactOutput, ToolApproveEvent, BeforeAskEvent,
 } from './src/types.ts'

@@ -2,7 +2,7 @@
 ask：对 AI SDK 的薄封装，"统一请求数据 → 统一结果"，协议只是参数。公开为 Agent.LLM.ask。
 
 调用示例（不需要 Agent 实例）：
-    const { text, toolCalls, usage, output } = await Agent.LLM.ask(
+    const { text, toolCalls, usage } = await Agent.LLM.ask(
         { model: 'gpt-4o', baseURL, apiKey, protocol: 'chat', messages, tools, textTools: false, retry: { maxTries: 3 } },
         event => { if (event.type === 'text-delta') process.stdout.write(event.text) },
     )
@@ -76,7 +76,7 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             const call = { ...configure(request, system, messages, Boolean(tools)), ...(tools ? { tools } : {}), abortSignal: signal } as any
             if (!stream) {
                 const done = await generateText(call)
-                got = { text: done.text, reasoning: done.reasoningText ?? '', toolCalls: done.toolCalls, usage: done.usage, messages: done.responseMessages, output: call.output && !done.toolCalls.length ? done.output : undefined, start, duration: Date.now() - start }
+                got = { text: done.text, reasoning: done.reasoningText ?? '', toolCalls: done.toolCalls, usage: done.usage, messages: done.responseMessages, start, duration: Date.now() - start }
             } else {
                 const running = streamText(call)
                 const spans: { start: number; end?: number }[] = []   // 每个思考块的开始 / 结束，相对这次请求的 start
@@ -113,7 +113,7 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
                 }
                 // 流中途出错时，AI SDK 会让所有"最后才结算"的 promise 一起 reject；没被 await 到的会变成未处理拒绝，
                 // Bun 会因此直接退出宿主进程（旧实现 issue #26）。先挂上兜底 catch，真正的错误仍在 await 处抛出。
-                for (const settled of [running.toolCalls, running.finishReason, running.usage, running.responseMessages, running.output]) (settled as any)?.catch?.(() => {})
+                for (const settled of [running.toolCalls, running.finishReason, running.usage, running.responseMessages]) (settled as any)?.catch?.(() => {})
                 let failure: unknown = null
                 const parts: string[] = []                                            // 推送过的正文片段
                 const thoughts: string[] = []                                         // 推送过的思考片段
@@ -135,14 +135,14 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
                 if (await running.finishReason === 'error') throw new Error('模型请求失败：供应商返回了错误但没有给出原因')
                 const toolCalls = await running.toolCalls
                 // 正文 / 思考全文就是推送过的片段拼起来（AI SDK 的 text / reasoningText 也是这样拼的），宿主拿它逐字核对。
-                got = { text: parts.join(''), reasoning: thoughts.join(''), toolCalls, usage: await running.usage, messages: await running.responseMessages, output: call.output && !toolCalls.length ? await running.output : undefined, start, first, duration: Date.now() - start, spans }
+                got = { text: parts.join(''), reasoning: thoughts.join(''), toolCalls, usage: await running.usage, messages: await running.responseMessages, start, first, duration: Date.now() - start, spans }
             }
-            // 空回复：供应商说成功，但收完后正文（去掉空白）、思考、工具调用、结构化输出一样都没有。
+            // 空回复：供应商说成功，但收完后正文（去掉空白）、思考、工具调用一样都没有。
             // 当成请求出错抛出，由 retry 按配置重试。
             // 文字工具模式：调用写在正文里，这里先读出来；同时丢掉模型编造的工具结果，只剩它的回复算空。
             const said = spec && typeof got.text === 'string' ? parse(got.text, spec) : { text: got.text ?? '', calls: [] }
             const content = (got.toolCalls?.length ?? 0) || said.calls.length || said.text.trim()
-            if (!content && !(got.reasoning ?? '').trim() && got.output === undefined) throw Object.assign(new Error('供应商返回了空回复'), { kind: 'empty' })
+            if (!content && !(got.reasoning ?? '').trim()) throw Object.assign(new Error('供应商返回了空回复'), { kind: 'empty' })
             return got
         }, { ...first.retry, signal: first.signal, onRetry: info => emit({ type: 'request-error', attempt: info.attempt, error: failed(info.error), retry: { delay: info.delay, ...(Number.isFinite(info.maxTries) ? { maxTries: info.maxTries } : {}) } }) })
 
@@ -195,7 +195,7 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             const span = part.type === 'reasoning' ? (result as { spans?: { start: number; end?: number }[] }).spans?.[spanAt++] : undefined
             if (span?.end !== undefined) { part.start = span.start; part.end = span.end }
         }
-        return { text, reasoning: result.reasoning ?? '', toolCalls, usage, request: record, messages: assistantOnly, ...(result.output !== undefined ? { output: result.output } : {}) }
+        return { text, reasoning: result.reasoning ?? '', toolCalls, usage, request: record, messages: assistantOnly }
     } catch (error) {
         // 放弃这次请求（最终失败、超长交给 loop 压缩）：发一条不带 retry 的 request-error；用户取消不发。
         if (classify(error) !== 'aborted') emit({ type: 'request-error', attempt: tries, error: failed(error) })

@@ -2,7 +2,7 @@
 configure：把"统一请求数据"翻译成 AI SDK generateText / streamText 的调用参数。
 
 调用示例（在 model/ask 里）：
-    const call = configure(request, system, messages, hasTools)   // { model, system, messages, maxOutputTokens, output, toolChoice?, ... }
+    const call = configure(request, system, messages, hasTools)   // { model, system, messages, maxOutputTokens, toolChoice?, ... }
 
 翻译内容：
 - 连接：model 是字符串时按 protocol 选 provider 现连（chat → openai-compatible，responses → openai，
@@ -20,7 +20,6 @@ configure：把"统一请求数据"翻译成 AI SDK generateText / streamText �
       用 AI SDK 的 providerOptions 发：chat 写在 providerOptions.agent（原样并进请求体），responses 写 openai.promptCacheKey；
     anthropic：服务端不自动缓存，必须在内容块上标 cache_control（system 一个、最后一条消息一个），与宿主已有的 providerOptions 合并；
     gemini：隐式缓存由服务端决定，请求里没有可发的字段；
-- 结构化输出：output 有值就挂上 AI SDK 的 output 参数，没值就不挂（不需要单独开关）；
 - responses：一律 store: false，AI SDK 就发全文、不发 item_reference（请求自包含，见下面的注释）；reasoning 为 'send' 时
   再请求 reasoning.encrypted_content，思考也发全文；
 - maxRetries 固定为 0：重试在这个项目里只有 utils/retry 一个实现，交给 AI SDK 会一次请求变三次、错误被包成 AI_RetryError。
@@ -45,7 +44,7 @@ configure：按文件头的规则把 request（以及 ask 处理过文字工具�
 model 是字符串但缺 baseURL 时抛 TypeError（说明要么给地址，要么直接传模型实例）。
 */
 export function configure(request: AskRequest, system: string | undefined, messages: ModelMessage[], hasTools: boolean): Record<string, unknown> & { model: LanguageModel } {
-    const { model, baseURL, apiKey, protocol = 'chat', provider = {}, maxTokens, output } = request
+    const { model, baseURL, apiKey, protocol = 'chat', provider = {}, maxTokens } = request
     if (!model || !Array.isArray(messages)) throw new TypeError('model and messages are required')
     if (typeof model === 'string' && !baseURL) throw new TypeError('string models need baseURL; or pass an AI SDK model instance')
     const { headers, body, toolChoice, ...generation } = provider as { headers?: Record<string, string>; body?: Record<string, unknown> } & Record<string, unknown>
@@ -65,7 +64,7 @@ export function configure(request: AskRequest, system: string | undefined, messa
             return fetch(input, { ...init, body: merged })
         }) as typeof fetch : undefined
         const settings = { baseURL, apiKey, headers, fetch: fetcher }
-        if (protocol === 'chat') languageModel = createOpenAICompatible({ ...settings, baseURL: baseURL!, name: 'agent', includeUsage: request.includeUsage ?? true, supportsStructuredOutputs: Boolean(output), supportsMultiPartToolContent: true }).chatModel(model) // includeUsage：流式也带 usage，token 校准靠它；宿主可关。
+        if (protocol === 'chat') languageModel = createOpenAICompatible({ ...settings, baseURL: baseURL!, name: 'agent', includeUsage: request.includeUsage ?? true, supportsMultiPartToolContent: true }).chatModel(model) // includeUsage：流式也带 usage，token 校准靠它；宿主可关。
         else if (protocol === 'responses') languageModel = createOpenAI(settings).responses(model)
         else if (protocol === 'anthropic') languageModel = createAnthropic(settings).languageModel(model)
         else if (protocol === 'gemini') languageModel = createGoogle(settings).languageModel(model)
@@ -106,7 +105,6 @@ export function configure(request: AskRequest, system: string | undefined, messa
         // 已建好的模型实例：额外请求头按请求级参数发送（自建连接已经在 settings 里带上了）。
         ...(typeof model !== 'string' && headers ? { headers } : {}),
         ...(maxTokens !== undefined && generation.maxOutputTokens === undefined ? { maxOutputTokens: maxTokens } : {}),
-        ...(output ? { output } : {}),
         ...(hasTools && toolChoice !== undefined ? { toolChoice } : {}),     // 只有真的带工具时才发 toolChoice。
     }
 }

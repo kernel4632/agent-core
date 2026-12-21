@@ -31,12 +31,17 @@ export interface MediaSwitch { image?: boolean; audio?: boolean; video?: boolean
 // 'send' 原样发回，'strip' 发送前摘掉（history 里始终保留）。
 export type ReasoningMode = 'send' | 'strip'
 
-// 压缩后的上下文怎么拼：开场 head 轮 → 最新总结 → 总结前最近 beforeSummary 轮 → 总结后全部原文。
-// 单位都是"轮"：一条 user 一轮，一次 assistant 连同它的全部工具结果一轮。budget 只约束 head + beforeSummary 两段，基数是 maxContextTokens，超出先丢最早的一轮。
-export interface ContextKeep { head?: number; beforeSummary?: number; budget?: number }
+// 压缩模型：不设则沿用主模型。maxContextTokens 是这个压缩模型自己的上下文上限，用来决定一次压前面多少。
+export interface CompactModel {
+    model: ModelInput
+    baseURL?: string
+    apiKey?: string
+    protocol?: Protocol
+    maxContextTokens?: number
+}
 
 // 循环收尾：idleRounds 连续几轮不调工具就结束（默认 3，Infinity 则永不因此结束）；
-// idleReminder 是上限前一轮临时挂上的提醒，不进 history。
+// idleReminder 是没调工具、还没到上限时临时挂上的提醒，不进 history。
 export interface LoopOptions { idleRounds?: number; idleReminder?: string }
 
 // 自定义压缩：传入当前 history 和取消信号，返回要追加进 history 的消息（默认实现追加一条 role:'compact' 总结）。
@@ -80,9 +85,9 @@ export interface Config {
     maxContextTokens?: number                 // 上下文预算，默认 128000；Infinity 关闭自动压缩
     compactThreshold?: number                 // 估算达到预算的这个比例就压缩，默认 0.8
     compact?: CompactFn                       // 自定义压缩：吃进 history，返回要追加的消息；不设则用内置总结压缩
-    context?: ContextKeep                     // 压缩后保留规则，默认 { head: 0, beforeSummary: 10, budget: 0.3 }
-    output?: unknown                          // 结构化输出格式；有值就用，没值就不用
-    requireUserEnd?: boolean                  // 端点要求对话以用户消息收尾；开启后末尾是 assistant 时自动补占位，不进 history
+    compactModel?: CompactModel               // 压缩用的模型；不设则用主模型
+    compactFront?: number                     // 一次压缩取前面多少：压缩模型上下文上限的比例，默认 0.8
+    isAnswerToolSplit?: boolean                  // 回答与是否调用工具分开的模型（如 GPT 的 response 协议转成 chat）：打开后第一次没调工具不提醒，从第二次起才提醒
     loop?: LoopOptions                        // 循环收尾：连续几轮不调工具就结束、提醒文字
     requestTimeout?: number
     retry?: RetryOptions
@@ -102,7 +107,7 @@ export interface RequestRecord {
     usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
 }
 // 总结：history 里的一条普通消息，只追加；build 时把最新一条折进 system。request 是写这份总结的那次压缩请求。
-export interface CompactMessage { id: string; role: 'compact'; content: string; request?: RequestRecord }
+export interface CompactMessage { id: string; role: 'compact'; content: string; until?: string; request?: RequestRecord }
 // 失败记录：loop 记下的模型请求错误（request 里是 kind / statusCode / model / attempt 等），或宿主自己写的；存进 history 供渲染，永远不发给模型。
 export interface ErrorMessage { id: string; role: 'error'; content: string; request?: unknown }
 // 模型回复：AI SDK 的 assistant 消息带 id，loop 写入时挂上 request（宿主自己写的可以没有）。
@@ -167,7 +172,6 @@ export interface AskRequest {
     cache?: CacheOption
     provider?: Record<string, unknown>
     maxTokens?: number
-    output?: unknown
     retry?: RetryOptions
     signal?: AbortSignal
 }
@@ -184,7 +188,7 @@ export interface Usage { inputTokens: number; outputTokens: number; totalTokens:
 // ask 的统一结果：流式与非流式完全一致。messages 是要追加进 history 的 AI SDK 消息（不带 id）。
 // reasoning 是这次回复的思考全文（没有就是空串），宿主可以拿它和流式推送过的 reasoning 片段核对。
 // usage 补齐成数字方便累加；request 是这次请求的记录（用量只含真报了的），loop 把它挂到写进 history 的消息上。
-export interface Reply { text: string; reasoning: string; toolCalls: ToolCall[]; usage: Usage; request: RequestRecord; output?: unknown; messages: ModelMessage[] }
+export interface Reply { text: string; reasoning: string; toolCalls: ToolCall[]; usage: Usage; request: RequestRecord; messages: ModelMessage[] }
 
 // 错误分类：抛出的模型错误都带 kind，宿主按它分支。
 export type ErrorKind = 'aborted' | 'auth' | 'limit' | 'timeout' | 'server' | 'network' | 'request' | 'overflow' | 'empty' | 'unknown'
@@ -192,10 +196,10 @@ export type ErrorKind = 'aborted' | 'auth' | 'limit' | 'timeout' | 'server' | 'n
 // ---------- 5. 回调与返回值 ----------
 
 // 循环为什么结束：模型正常收尾 / 连续不调工具 / 工具要求停止。
-export type Reason = 'finished' | 'no-tool' | 'tool-stop'
+export type Reason = 'no-tool' | 'tool-stop'
 
 // send 的返回值：和回调里实时反馈的内容一致。steps 是这次 send 发给模型的轮数（重试算同一轮，压缩不算）。
-export interface Answer { reason: Reason; text: string; steps: number; usage: Usage; output?: unknown }
+export interface Answer { reason: Reason; text: string; steps: number; usage: Usage }
 
 // stop() 的结果：只在当前运行（send / compact）已经收尾、history 已经补完之后才兑现。
 export interface Stopped {

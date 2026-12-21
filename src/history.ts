@@ -98,7 +98,7 @@ turns：按"轮"切分 history，返回二维数组。
   一次 assistant 可以调用多个工具，结果可能是多条 tool，也可能一条 tool 里有多个结果，都留在这一轮里，切开不会拆散调用和结果；
 - 开头若是落单的 tool / compact / error，这几条自成第一轮；
 - compact / error 留在它出现位置所属的那一轮里，由 build 决定怎么用；
-- 只读，不改原数组。context/build 按轮挑选开场 head 轮、总结前 beforeSummary 轮时用它。
+- 只读，不改原数组。压缩按轮切开前面一段时用它。
 */
 export function turns(history: Message[]): Message[][] {
     const result: Message[][] = []

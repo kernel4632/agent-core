@@ -1,5 +1,5 @@
 /*
-能力模块的单元测试：上下文保留规则（head / beforeSummary / budget）、history 规则、文字工具解析、
+能力模块的单元测试：上下文压缩覆盖规则（until）、history 规则、文字工具解析、
 输出成形、token 估算与校准、decide。这些都是纯函数（或只改传进去的对象），不起进程、不问模型。
 */
 
@@ -36,78 +36,33 @@ const withSummary = (n: number, size = 10) => {
 const texts = (messages: any[]) => messages.map(message => typeof message.content === 'string' ? message.content.slice(0, 3) : message.content[0].text.slice(0, 3))
 
 describe('context/build', () => {
-    test('默认：开场不留、总结前留 10 轮、总结后全部；总结折进 system；compact / error 被去掉，id 留给 AI SDK 过滤', () => {
-        const history = withSummary(12)
+    test('没有 until 的总结覆盖它前面的全部原文；总结后的原文保留；总结折进 system', () => {
+        const history = withSummary(3)
         history.push({ id: 'e', role: 'error', content: '宿主记录' })
         const built = build(stateOf(history), {})
-        expect(built.system).toContain('总结正文')
-        expect(texts(built.messages)[0]).toBe('问8字')                       // 24 轮里留最近 10 轮，从第 8 问开始
-        expect(texts(built.messages).at(-1)).toBe('新问题')
-        expect(built.messages.every((message: any) => 'id' in message)).toBe(true)
-        expect(built.messages.some((message: any) => message.role === 'compact' || message.role === 'error')).toBe(false)
-        expect(JSON.stringify(built.messages)).not.toContain('宿主记录')
-    })
-
-    test('head 留开场 N 轮，beforeSummary 留总结前 M 轮，顺序按时间', () => {
-        const built = build(stateOf(withSummary(6), { context: { head: 1, beforeSummary: 2 } }), {})
-        expect(texts(built.messages).filter(text => text.startsWith('问'))).toEqual(['问1字', '问6字']) // head 1 只留开场那句 user；beforeSummary 2 留最后一问和它的回答
-    })
-
-    test('budget 超出时从最早的一轮开始丢（只约束 head + beforeSummary 两段）', () => {
-        const history = withSummary(4, 1000)                                // 每轮约 600 token
-        const built = build(stateOf(history, { maxContextTokens: 10000, context: { head: 1, beforeSummary: 3, budget: 0.08 } }), {})
-        expect(texts(built.messages).filter(text => text.startsWith('问'))).toEqual(['问4字']) // 预算 800：开场那句约 600，加上后面会超，先丢最早的开场
-    })
-
-    test('只有开头一句 user 的长链按轮留：beforeSummary 数的是 assistant 加它的工具结果，多个工具结果不拆开', () => {
-        const call = (n: number, extra = false): Message[] => ([
-            { id: `a${n}`, role: 'assistant', content: [
-                { type: 'tool-call', toolCallId: `t${n}a`, toolName: 'x', input: {} },
-                ...(extra ? [{ type: 'tool-call', toolCallId: `t${n}b`, toolName: 'x', input: {} }] : []),
-            ] },
-            { id: `r${n}a`, role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${n}a`, toolName: 'x', output: { type: 'text', value: `结果${n}a` } }] },
-            ...(extra ? [{ id: `r${n}b`, role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${n}b`, toolName: 'x', output: { type: 'text', value: `结果${n}b` } }] }] : []),
-        ] as Message[])
-        const history: Message[] = [
-            { id: 'u1', role: 'user', content: '开始干活' },
-            ...call(1), ...call(2), ...call(3, true),
-            { id: 'c', role: 'compact', content: '总结正文' },
-            { id: 'a4', role: 'assistant', content: [{ type: 'text', text: '继续查' }] },
-        ]
-        const built = build(stateOf(history, { context: { head: 0, beforeSummary: 2 } }), {})
         const text = JSON.stringify(built.messages)
-        expect(text).not.toContain('开始干活')
-        expect(text).not.toContain('结果1a')
-        expect(text).toContain('结果2a')
-        expect(text).toContain('结果3a')
-        expect(text).toContain('结果3b')                                  // 同一次 assistant 的第二个工具结果跟在同一轮
-        expect(text).toContain('继续查')
-        expect(built.messages[0]).toMatchObject({ role: 'user' })           // 没留开场，第一条是 assistant，前面补标记
-        expect(JSON.stringify(built.messages[0])).toContain('上下文标记')
-        expect(history.some(message => JSON.stringify(message).includes('上下文标记'))).toBe(false)
+        expect(built.system).toContain('总结正文')
+        expect(text).not.toContain('问1')
+        expect(text).not.toContain('问3')
+        expect(text).toContain('新问题')
+        expect(built.messages.some((message: any) => message.role === 'compact' || message.role === 'error')).toBe(false)
+        expect(text).not.toContain('宿主记录')
     })
 
-    test('head 留开场且中间有省略时，标记插在开场和后面之间；开场和后面连着时不插', () => {
-        const history: Message[] = []
-        for (let i = 1; i <= 4; i += 1) {
-            history.push({ id: `u${i}`, role: 'user', content: `问${i}` })
-            history.push({ id: `a${i}`, role: 'assistant', content: [{ type: 'text', text: `答${i}` }] })
-        }
-        history.push({ id: 'c', role: 'compact', content: '总结正文' })
-        const gap = build(stateOf(history, { context: { head: 1, beforeSummary: 2 } }), {}).messages
-        const textsOf = gap.map((message: any) => typeof message.content === 'string' ? message.content : message.content[0].text)
-        expect(textsOf[0]).toBe('问1')
-        expect(textsOf[1]).toContain('上下文标记')
-        expect(textsOf.slice(2)).toEqual(['问4', '答4'])
-        const joined = build(stateOf(history, { context: { head: 2, beforeSummary: 6 } }), {}).messages
-        expect(JSON.stringify(joined)).not.toContain('上下文标记')
-    })
-
-    test('没留开场且第一条已经是 user 时，不补标记', () => {
-        const built = build(stateOf(withSummary(3), { context: { head: 0, beforeSummary: 2 } }), {})
-        expect(built.messages[0]).toMatchObject({ role: 'user' })
-        expect(String((built.messages[0] as any).content).startsWith('问3')).toBe(true)
-        expect(JSON.stringify(built.messages)).not.toContain('上下文标记')
+    test('until 之后、总结之前没被压掉的原文仍原样发出', () => {
+        const history: Message[] = [
+            { id: 'u1', role: 'user', content: '前面已压' },
+            { id: 'a1', role: 'assistant', content: [{ type: 'text', text: '答前' }] },
+            { id: 'u2', role: 'user', content: '后面留下' },
+            { id: 'a2', role: 'assistant', content: [{ type: 'text', text: '答后' }] },
+            { id: 'c', role: 'compact', content: '总结正文', until: 'a1' },
+            { id: 'u3', role: 'user', content: '总结之后' },
+        ]
+        const text = JSON.stringify(build(stateOf(history), {}).messages)
+        expect(text).not.toContain('前面已压')
+        expect(text).toContain('后面留下')
+        expect(text).toContain('答后')
+        expect(text).toContain('总结之后')
     })
 
     test('思考块：build 不摘思考，是否回传由 ask 处理', () => {
@@ -391,14 +346,16 @@ describe('utils', () => {
         expect(off[1].content).toBe('纯文字结果')
     })
 
-    test('decide：tool-stop 优先；无工具即 finished；第 N-1 轮提醒、第 N 轮 no-tool', () => {
+    test('decide：tool-stop 优先；没调工具默认就提醒；isAnswerToolSplit 时第一次不提醒；到上限 no-tool', () => {
         const reply = { text: '', reasoning: '', toolCalls: [], usage: {} as any, request: { model: 'm', start: 0, duration: 0 }, messages: [] }
         const result = { toolCallId: 'x', toolName: 't', input: {}, output: {}, stop: true }
-        expect(decide({ reply, results: [result], idle: 0, hasTools: true }, { model: 'm' })).toEqual({ action: 'end', reason: 'tool-stop' })
-        expect(decide({ reply, results: [], idle: 1, hasTools: false }, { model: 'm' })).toEqual({ action: 'end', reason: 'finished' })
-        expect(decide({ reply, results: [], idle: 2, hasTools: true }, { model: 'm', loop: { idleReminder: '提醒' } })).toEqual({ action: 'remind', reminder: '提醒' })
-        expect(decide({ reply, results: [], idle: 3, hasTools: true }, { model: 'm' })).toEqual({ action: 'end', reason: 'no-tool' })
-        expect(decide({ reply, results: [], idle: 1, hasTools: true }, { model: 'm', loop: { idleRounds: 1 } })).toEqual({ action: 'end', reason: 'no-tool' })
-        expect(decide({ reply, results: [], idle: 9, hasTools: true }, { model: 'm', loop: { idleRounds: Infinity } })).toEqual({ action: 'continue' })
+        expect(decide({ reply, results: [result], idle: 0 }, { model: 'm' })).toEqual({ action: 'end', reason: 'tool-stop' })
+        expect(decide({ reply, results: [], idle: 1 }, { model: 'm', loop: { idleReminder: '提醒' } })).toEqual({ action: 'remind', reminder: '提醒' })
+        expect(decide({ reply, results: [], idle: 2 }, { model: 'm', loop: { idleReminder: '提醒' } })).toEqual({ action: 'remind', reminder: '提醒' })
+        expect(decide({ reply, results: [], idle: 1 }, { model: 'm', isAnswerToolSplit: true })).toEqual({ action: 'continue' })
+        expect(decide({ reply, results: [], idle: 2 }, { model: 'm', isAnswerToolSplit: true, loop: { idleReminder: '提醒' } })).toEqual({ action: 'remind', reminder: '提醒' })
+        expect(decide({ reply, results: [], idle: 3 }, { model: 'm' })).toEqual({ action: 'end', reason: 'no-tool' })
+        expect(decide({ reply, results: [], idle: 1 }, { model: 'm', loop: { idleRounds: 1 } })).toEqual({ action: 'end', reason: 'no-tool' })
+        expect(decide({ reply, results: [], idle: 9 }, { model: 'm', loop: { idleRounds: Infinity } })).toEqual({ action: 'remind', reminder: expect.any(String) })
     })
 })
