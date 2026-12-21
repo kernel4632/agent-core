@@ -13,7 +13,7 @@ build：每一笔请求（含重试）都从当前状态现拼一次上下文，
 4. 前面有被总结覆盖、因而没发出去的原文时：第一条不是 user 就在最前面补上下文标记；
 5. 交给 AI SDK 前只去掉我们自己的角色：role:'compact' 已折进 system，role:'error' 不发；system / 不认识的 role / 没有 content 的消息跳过并发 warning；
 6. file 块：config.media 没开的类型换成一句占位文字——不报错、不丢消息、不改 history；
-7. 估算 token（system + messages + 工具描述），over = tokens ≥ maxContextTokens × compactThreshold。
+7. 估算 token（system + messages + 工具描述），over = tokens ≥ maxContextTokens × compact.threshold。
 
 一轮是一条 user，或一次 assistant 连同它的全部工具结果。压缩按轮切开，不会把工具调用和它的结果拆开。
 导入：history（turns 不在这里用）、utils。只读 state。
@@ -115,6 +115,6 @@ export function build(state: State, tools: ToolSchemas, onEvent?: Callbacks['onE
 
     // --- 7：估算并判断是否达到压缩阈值 ---
     const { tokens, chars, media: mediaCount } = estimate({ system, messages, tools }, ratio)
-    const threshold = config.compactThreshold ?? DEFAULT_COMPACT_THRESHOLD
+    const threshold = config.compact?.threshold ?? DEFAULT_COMPACT_THRESHOLD
     return { system, messages, tokens, chars, media: mediaCount, budget, threshold, ratio, ratioSource: source, over: Number.isFinite(budget) && tokens >= budget * threshold }
 }

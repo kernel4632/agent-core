@@ -34,7 +34,6 @@ import { run as execute } from '../tools/run.ts'
 import { record, unanswered } from '../history.ts'
 import { calibrate } from '../utils/tokens.ts'
 import { cancelled, tell } from '../utils/errors.ts'
-import { options } from '../utils/retry.ts'
 
 
 // 把一次请求的用量加进合计（run 和 compact 都要累加，所以抽出来）。
@@ -119,15 +118,15 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
             // 每一笔请求（含重试）整份现拼：config、system、工具表、messages 都读此刻的状态，媒体开关等跟着最新配置走；只有这一轮的提醒和 before-ask 注入是定下来的。
             const assemble = (): AskRequest => {
                 const config = state.config
+                const request = config.request ?? {}
                 readTools()
                 const live = build(state, schemas, callbacks.onEvent)
                 const messages: ModelMessage[] = [...live.messages, ...extras, ...(prompt ? [{ role: 'user' as const, content: prompt }] : [])]
                 return sent = {
                     model: config.model, baseURL: config.baseURL, apiKey: config.apiKey, protocol: config.protocol,
-                    cache: config.cache, provider: config.provider, maxTokens: config.maxTokens, stream: config.stream, includeUsage: config.includeUsage,
-                    textTools: config.textTools, reasoning: config.reasoning,
+                    ...request,
                     system: live.system, messages, tools: Object.keys(schemas).length ? schemas : undefined,
-                    retry: options(config), signal,
+                    retry: config.retry, signal,
                 }
             }
             try {

@@ -78,7 +78,7 @@ request: {
 
 **⑤ 停不停由模型和工具决定，没有"最大轮数"。** 模型不调工具、还没到上限时，默认直接临时挂一句提醒再问（不进 history）。
 连续 `loop.idleRounds` 轮（默认 1）都不调才结束；工具返回 `stop: true` 立即结束。提醒文字由 `loop.idleReminder` 决定，只挂在下一次请求上。
-`isAnswerToolSplit` 打开后，第一次没调工具不提醒，从第二次起才提醒。这个开关给「回答」和「是否调用工具」分开的模型用，例如把 GPT 的 response 协议转成 chat 协议的模型。
+`loop.isAnswerToolSplit` 打开后，第一次没调工具不提醒，从第二次起才提醒。这个开关给「回答」和「是否调用工具」分开的模型用，例如把 GPT 的 response 协议转成 chat 协议的模型。
 没有可用工具时也不另做判断，照同样的规则走。
 
 ```mermaid
@@ -274,7 +274,8 @@ agent.tools = [...agent.tools, ...github]
 
 ### `Agent.create(options)`
 
-配置平铺在顶层，另带 `id`、`history`、`tools`（工具对象数组）、`contextRatio`、`ratios`。同步返回实例，没有任何 I/O。
+配置写在顶层，另带 `id`、`history`、`tools`（工具对象数组）、`contextRatio`、`ratios`。同步返回实例，没有任何 I/O。
+请求参数收在 `request`，压缩参数收在 `compact`，循环收尾收在 `loop`，重试收在 `retry`。
 
 | 字段 | 默认 | 说明 |
 |------|------|------|
@@ -282,30 +283,31 @@ agent.tools = [...agent.tools, ...github]
 | `baseURL` / `apiKey` | — | 服务地址与密钥 |
 | `protocol` | `'chat'` | `'chat'` / `'responses'` / `'anthropic'` / `'gemini'` |
 | `system` | — | 系统提示词 |
-| `stream` | `true` | 是否流式 |
-| `cache` | 开启 | 提示词缓存：`true` / `false` / `{ key, retention }`（额外请求体字段写在 `provider.body`） |
-| `textTools` | `false` | 用文字协议模拟工具调用（给不支持原生工具的模型） |
 | `media` | 全部 `false` | `{ image, audio, video, file }` 逐项开关。没开的类型（用户消息和工具结果里的 `file` 块都算）发送时换成一句占位文字，history 原样保留，换成支持的模型后原件照常发出；开了的类型，chat 协议下工具结果里的图按多段内容（image_url）放在 role:'tool' 消息里发，不转成 base64 文字（端点要认这种形状：OpenAI 官方 Chat Completions 只认文字，宿主要用它时可传模型实例或改用 responses / anthropic / gemini 协议） |
-| `reasoning` | `'strip'` | 历史里的思考块发不发回模型：`'strip'` 发送前摘掉，`'send'` 原样发回（供应商要求回传时用）。history 里始终保留。`responses` 协议一律设 `store: false`，历史发全文而不是 `item_reference`；`'send'` 另外请求 `reasoning.encrypted_content` 以便回传思考（`providerOptions.openai` 里显式写的优先） |
-| `provider` | — | 原样透传给 AI SDK 的生成参数 |
-| `maxTokens` | — | 单次最大输出 token |
+| `request.stream` | `true` | 是否流式 |
+| `request.maxTokens` | — | 单次最大输出 token（压缩请求不沿用） |
+| `request.provider` | — | 原样透传给 AI SDK 的生成参数 |
+| `request.cache` | 开启 | 提示词缓存：`true` / `false` / `{ key, retention }`（额外请求体字段写在 `request.provider.body`） |
+| `request.includeUsage` | `true` | `chat` 协议流式时请求 usage（token 校准靠它）；不认 `stream_options` 的中转站设 `false` |
+| `request.reasoning` | `'strip'` | 历史里的思考块发不发回模型：`'strip'` 发送前摘掉，`'send'` 原样发回（供应商要求回传时用）。history 里始终保留。`responses` 协议一律设 `store: false`，历史发全文而不是 `item_reference`；`'send'` 另外请求 `reasoning.encrypted_content` 以便回传思考（`providerOptions.openai` 里显式写的优先） |
+| `request.textTools` | `false` | 用文字协议模拟工具调用（给不支持原生工具的模型） |
 | `maxToolOutput` | 不截断 | 单个工具结果最多保留多少字符（保留头 70%、尾 30%） |
 | `parallelTools` | `true` | 同一轮多个工具调用是否并行执行；设为 `false` 时按调用顺序逐个「审一个、跑一个」（前一个跑完再发下一个的 `tool-approve`） |
-| `includeUsage` | `true` | `chat` 协议流式时请求 usage（token 校准靠它）；不认 `stream_options` 的中转站设 `false` |
 | `maxContextTokens` | `128000` | 上下文预算；`Infinity` 关闭自动压缩 |
-| `compactThreshold` | `0.8` | 估算达到预算的这个比例就压缩 |
-| `compact` | 内置总结 | 压缩函数 `(history, { signal }) => 要追加的消息`。不设则用内置总结压缩，只总结当前上下文最前面一段。自动压缩、超长后的强制压缩、`agent.compact()` 都走它 |
-| `compactModel` | 主模型 | 压缩用的模型：`{ model, baseURL?, apiKey?, protocol?, maxContextTokens? }`。不设则用主模型。`maxContextTokens` 是压缩模型自己的上下文上限 |
-| `compactFront` | `0.8` | 一次压缩取前面多少：压缩模型上下文上限的这个比例。按轮切开，不拆开工具调用和它的结果 |
-| `isAnswerToolSplit` | `false` | 给「回答」和「是否调用工具」分开的模型，例如把 GPT 的 response 协议转成 chat 协议的模型。打开后，第一次没调工具不提醒，从第二次起才提醒 |
-| `loop` | `{ idleRounds: 1, idleReminder: 内置 }` | 连续几轮不调工具就结束，以及没调工具、还没到上限时临时挂上的提醒（不进 history）。`idleRounds: Infinity` 则永不因此结束 |
-| `retryMaxTries` / `retryMaxElapsed` | 不限 | 重试次数 / 总时长上限 |
-| `retryBaseDelay` / `retryMaxDelay` | `5000` / `600000` | 指数退避基数 / 单次上限（毫秒） |
-| `requestTimeout` | 不限 | 单次请求超时（毫秒） |
-| `retry` | — | 不重试规则：函数（返回 `false` 不重试），或 `{ shouldRetry, skipCodes, skipText, skipKinds }` |
+| `compact.threshold` | `0.8` | 估算达到预算的这个比例就压缩 |
+| `compact.fn` | 内置总结 | 压缩函数 `(history, { signal }) => 要追加的消息`。不设则用内置总结压缩，只总结当前上下文最前面一段。自动压缩、超长后的压缩、`agent.compact()` 都走它 |
+| `compact.model` | 主模型 | 压缩用的模型：`{ model, baseURL?, apiKey?, protocol?, maxContextTokens? }`。`maxContextTokens` 是压缩模型自己的上下文上限 |
+| `compact.front` | `0.8` | 一次压缩取前面多少：压缩模型上下文上限的这个比例。按轮切开，不拆开工具调用和它的结果 |
+| `loop.idleRounds` | `1` | 连续几轮不调工具就结束；`Infinity` 则永不因此结束 |
+| `loop.idleReminder` | 内置 | 没调工具、还没到上限时临时挂上的提醒（不进 history） |
+| `loop.isAnswerToolSplit` | `false` | 给「回答」和「是否调用工具」分开的模型，例如把 GPT 的 response 协议转成 chat 协议的模型。打开后，第一次没调工具不提醒，从第二次起才提醒 |
+| `retry.maxTries` / `retry.maxElapsed` | 不限 | 重试次数 / 总时长上限 |
+| `retry.baseDelay` / `retry.maxDelay` | `5000` / `600000` | 指数退避基数 / 单次上限（毫秒） |
+| `retry.timeout` | 不限 | 单次请求超时（毫秒） |
+| `retry.filter` | — | 不重试规则：函数（返回 `false` 不重试），或 `{ shouldRetry, skipCodes, skipText, skipKinds }` |
 
 默认值在读取时才套用，所以整份替换 `agent.config` 不会丢默认值。被取消和上下文溢出（`kind: 'overflow'`）永远不重试；
-溢出时 loop 会强制压缩前面一段，再回到开头重新判断，直到装得下。`provider.toolChoice` 只在这一笔真的带原生工具时发送（文字工具模式、压缩请求不带）。
+溢出时这一轮记一条 error 后结束，下一轮开头看到这条错误就先压缩前面一段，再重新判断，直到装得下。`request.provider.toolChoice` 只在这一笔真的带原生工具时发送（文字工具模式、压缩请求不带）。
 
 ### `agent.send(input?, callbacks?)`
 
@@ -369,13 +371,13 @@ flowchart TD
 被拒绝的调用从 `tool-approve` 直接到 `message` / `tool-result`（拒绝结果）；无效调用没有 `tool-approve`，直接到 `message` / `tool-result`（"调用无效"）。
 有输入的 `send` 会先发一条用户消息的 `message`，再开始请求。
 
-文字工具模式（`textTools`）下流式照常：调用块之外的正文边收边推，只有可能是调用块的那一段先扣住，确认不是调用再推出。
+文字工具模式（`request.textTools`）下流式照常：调用块之外的正文边收边推，只有可能是调用块的那一段先扣住，确认不是调用再推出。
 
 **压缩也是流式的。** 压缩开始时先来一条 `compact-start`（一次压缩一条），之后压缩模型自己的请求事件
 （`request-start` / `reasoning-*` / `text-*` / `request-end` / `request-error`）都带 `compact: true`，宿主可以实时展示"正在压缩：模型在想什么、总结正文是什么"，
 又不会和正式回答混在一起。压缩成功后来一条 `compact-end`（含总结正文）；压缩失败则没有 `compact-end`。循环里的压缩请求出错时，错误已以 `role: 'error'` 记进 history，这一轮结束并回到开头。宿主直接调用 `agent.compact()` 时，错误仍抛给调用方。
 上下文超长时的顺序是：`message`（error）→ `request-error`（不带 `retry`）→ `compact-start` → 压缩请求 → `message`（compact）→ `compact-end` → 新的 `before-ask` → 新的 `request-start`。
-压缩请求的流式跟随主配置的 `stream`（默认流式）；非流式时没有 `text-*` / `reasoning-*` 片段，其余事件不变。想换压缩模型，设 `config.compactModel`。
+压缩请求的流式跟随主配置的 `request.stream`（默认流式）；非流式时没有 `text-*` / `reasoning-*` 片段，其余事件不变。想换压缩模型，设 `config.compact.model`。
 
 ### `agent.stop()`
 
@@ -385,11 +387,11 @@ flowchart TD
 
 ### `agent.compact(callbacks?)`
 
-强制压缩一次，走 `config.compact`（或内置总结），把返回的消息追加进 history，并返回总结文字（事件同样通过 `onEvent` 推送）。
+强制压缩一次，走 `config.compact.fn`（或内置总结），把返回的消息追加进 history，并返回总结文字（事件同样通过 `onEvent` 推送）。
 
 ### `Agent.LLM.ask(request, onEvent?)`
 
-不建实例直接问模型：传完整的 `{ model, baseURL, apiKey, protocol, system, messages, tools, textTools, reasoning, stream, includeUsage, cache, provider, maxTokens, retry, signal }`，
+不建实例直接问模型：传完整的 `{ model, baseURL, apiKey, protocol, system, messages, tools, textTools, reasoning, stream, includeUsage, cache, provider, maxTokens, retry, signal }`（这里请求参数是平铺的，和 `config.request` 里的同名字段一一对应），
 返回 `{ text, reasoning, toolCalls, usage, request, messages }`，流式与非流式形状一致。`usage` 五个字段缺的补 0 方便累加；`request` 是上文 ④ 的请求记录（loop 把它挂到写进 history 的消息上）。
 `reasoning` 是这次回复的思考全文（没有思考就是空串），`text` 是正文全文：流式时宿主可以拿它们核对推送过的片段有没有漏。
 `onEvent` 收到这次请求的 `request-start` / `text-*` / `reasoning-*` / `tool-input-*` / `tool-call` / `request-end` / `request-error`（含重试）。不执行工具，所以没有 `before-ask`、`tool-approve` 及之后的事件。`tools` 只要 `{ description, parameters }`，不会执行。
@@ -417,9 +419,9 @@ history 里原文一条不少；每次请求只从里面**现挑**发给模型�
 1. 最新一条总结——**折进 system**，不当成消息（当消息发，模型会以为用户塞给它一张表，从头重做）；
 2. 这条总结的 `until` 之后的全部原文。总结追加在末尾，所以 `until` 之后、总结之前那段还没被压掉的原文也在里面。没有 `until` 的总结（宿主自定义压缩写的）当作覆盖它前面的全部原文。
 
-一轮是一条 user，或一次 assistant 连同它调用的全部工具结果。内置压缩从当前上下文最前面按轮取一段，这一段大约是「压缩模型上下文上限 × `compactFront`」。没配 `compactModel` 时压缩模型就是主模型，上限用 `maxContextTokens`。工具结果按原文交给压缩模型，不再换成占位。总结记下这一段最后一条原文的 id，作为 `until`。
+一轮是一条 user，或一次 assistant 连同它调用的全部工具结果。内置压缩从当前上下文最前面按轮取一段，这一段大约是「压缩模型上下文上限 × `compact.front`」。没配 `compact.model` 时压缩模型就是主模型，上限用 `maxContextTokens`。工具结果按原文交给压缩模型，不再换成占位。总结记下这一段最后一条原文的 id，作为 `until`。
 前面有被总结盖住的原文、且发出去的第一条不是 user 时，最前面补一条 user 角色的上下文标记。标记只进本次请求，不写进 history。
-history 里发不出去的消息（`system`、未知 role、没有 content）跳过并发一次 `warning` 事件，保证发出去的永远是合法上下文。估算超过 `compactThreshold`，或模型报上下文超长时，压缩前面一段，写回总结，再回到开头重新拼、重新判断。还超就再压下一段，直到装得下才问模型。
+history 里发不出去的消息（`system`、未知 role、没有 content）跳过并发一次 `warning` 事件，保证发出去的永远是合法上下文。估算超过 `compact.threshold`，或模型报上下文超长时，压缩前面一段，写回总结，再回到开头重新拼、重新判断。还超就再压下一段，直到装得下才问模型。
 如果最前面一轮本身就大于压缩模型上限乘以这个比例，这一轮仍会整轮送去压缩。压完仍装不下时，继续按流程再压，这种情况交给用户自己处理。
 二次压缩会把上一版总结并进提示词，越压不会越忘。token 估算比例在每次拿到真实 usage 后按模型名校准。
 
@@ -429,8 +431,8 @@ history 里发不出去的消息（`system`、未知 role、没有 content）跳
 
 | 旋钮 | 为什么要设 |
 |------|------------|
-| `requestTimeout` | 默认不限单笔时长，卡住的请求会一直等 |
-| `retryMaxElapsed` / `retry` | 默认重试所有可重试错误且无总上限；建议收口，或跳过 `auth`、`request` |
+| `retry.timeout` | 默认不限单笔时长，卡住的请求会一直等 |
+| `retry.maxElapsed` / `retry.filter` | 默认重试所有可重试错误且无总上限；建议收口，或跳过 `auth`、`request` |
 | `maxContextTokens` | 按你模型的窗口调 |
 | `maxToolOutput` | 按模型窗口和工具特性设置（默认不截断） |
 

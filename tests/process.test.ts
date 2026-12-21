@@ -22,7 +22,7 @@ describe('工具对象', () => {
         }
         const shout: Tool = { name: 'shout', description: '大写', parameters: params, run: () => 'hi', toModelOutput: ({ output }) => ({ type: 'text', value: String(output).toUpperCase() }) }
         const { model, calls } = script([{ calls: [{ name: 'echo', id: 'e', input: { x: 1 } }, { name: 'shout', id: 's' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: [echo, shout], stream: false, loop: { idleRounds: 1 }, maxToolOutput: 10 })
+        const agent = Agent.create({ model, tools: [echo, shout], request: { stream: false }, loop: { idleRounds: 1 }, maxToolOutput: 10 })
         const outputs: any[] = []
         await agent.send('hi', { onEvent: event => { if (event.type === 'tool-output') outputs.push(event) } })
         expect(toolNames(calls[0])).toEqual(['echo', 'shout'])
@@ -37,7 +37,7 @@ describe('工具对象', () => {
         const good: Tool = { name: 'good', description: '好', parameters: params, run: () => { throw new Error('坏掉了') } }
         const { model, calls } = script([{ calls: [{ name: 'good' }] }, { calls: [{ name: 'good' }] }, { text: '好' }])
         const warnings: string[] = []
-        const agent = Agent.create({ model, tools: [good, { ...good, run: () => 2 }, { name: 'bad', description: 'x', parameters: params } as any], stream: false, loop: { idleRounds: 1 } })
+        const agent = Agent.create({ model, tools: [good, { ...good, run: () => 2 }, { name: 'bad', description: 'x', parameters: params } as any], request: { stream: false }, loop: { idleRounds: 1 } })
         await agent.send('hi', { onEvent: event => { if (event.type === 'warning') warnings.push(event.message) } })
         expect(toolNames(calls[0])).toEqual(['good'])
         expect(warnings).toHaveLength(2)
@@ -50,7 +50,7 @@ describe('工具对象', () => {
         let aborted = false
         const slow: Tool = { name: 'slow', description: '慢', parameters: params, timeout: 200, async run(_args, { signal, onOutput }) { onOutput('stdout', '做了一半'); signal.addEventListener('abort', () => { aborted = true }); await Bun.sleep(3000); return '晚了' } }
         const { model } = script([{ calls: [{ name: 'slow' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: [slow], stream: false, loop: { idleRounds: 1 } })
+        const agent = Agent.create({ model, tools: [slow], request: { stream: false }, loop: { idleRounds: 1 } })
         const started = Date.now()
         await agent.send('hi')
         expect(Date.now() - started).toBeLessThan(1500)
@@ -73,7 +73,7 @@ describe('stop()', () => {
     test('立即杀掉同步死循环的工具文件子进程，补一条已取消结果，send 以 kind aborted 拒绝', async () => {
         const dir = await tools({ 'spin.ts': tool('spin', 'while (true) {}') })
         const { model } = script([{ calls: [{ name: 'spin', id: 'spin1' }] }, { text: '不该走到这里' }])
-        const agent: Agent = Agent.create({ model, tools: dir, stream: false })
+        const agent: Agent = Agent.create({ model, tools: dir, request: { stream: false } })
         let stopped = 0
         let confirmed: Promise<unknown> = Promise.resolve()
         const running = agent.send('hi', { onEvent: event => { if (event.type === 'tool-approve') setTimeout(() => { stopped = Date.now(); confirmed = agent.stop() }, 300) } })
@@ -94,7 +94,7 @@ describe('stop()', () => {
             async run(_args, { onOutput }) { await new Promise<void>(resolve => { late = resolve }); finished = true; onOutput('stdout', '晚到的输出'); return '晚到的结果' },
         }
         const { model } = script([{ calls: [{ name: 'stubborn', id: 'st' }] }, { text: '不该走到这里' }])
-        const agent: Agent = Agent.create({ model, tools: [stubborn], stream: false })
+        const agent: Agent = Agent.create({ model, tools: [stubborn], request: { stream: false } })
         const events: string[] = []
         const running = agent.send('hi', { onEvent: event => { events.push(event.type); if (event.type === 'tool-approve') setTimeout(() => void agent.stop(), 100) } }).catch(e => e)
         const started = Date.now()
@@ -114,7 +114,7 @@ describe('stop()', () => {
         let aborted = false
         const polite: Tool = { name: 'polite', description: '听取消', parameters: params, run: (_args, { signal }) => new Promise(resolve => signal.addEventListener('abort', () => { aborted = true; resolve('停了') })) }
         const { model } = script([{ calls: [{ name: 'polite' }] }, { text: '不该走到这里' }])
-        const agent: Agent = Agent.create({ model, tools: [polite], stream: false })
+        const agent: Agent = Agent.create({ model, tools: [polite], request: { stream: false } })
         const running = agent.send('hi', { onEvent: event => { if (event.type === 'tool-approve') setTimeout(() => void agent.stop(), 50) } }).catch(e => e)
         expect((await running).kind).toBe('aborted')
         expect(aborted).toBe(true)
@@ -125,8 +125,8 @@ describe('stop()', () => {
         const dir = await tools({ 'nap.ts': tool('nap', 'await Bun.sleep(800); return "睡醒了"') })
         const a = script([{ calls: [{ name: 'nap' }] }, { text: 'A' }])
         const b = script([{ calls: [{ name: 'nap' }] }, { text: 'B' }])
-        const agentA: Agent = Agent.create({ model: a.model, tools: dir, stream: false, loop: { idleRounds: 1 } })
-        const agentB: Agent = Agent.create({ model: b.model, tools: dir, stream: false, loop: { idleRounds: 1 } })
+        const agentA: Agent = Agent.create({ model: a.model, tools: dir, request: { stream: false }, loop: { idleRounds: 1 } })
+        const agentB: Agent = Agent.create({ model: b.model, tools: dir, request: { stream: false }, loop: { idleRounds: 1 } })
         const runA = agentA.send('hi', { onEvent: event => { if (event.type === 'tool-approve') setTimeout(() => void agentA.stop(), 200) } }).catch(e => e)
         const answerB = await agentB.send('hi')
         expect((await runA).kind).toBe('aborted')
@@ -147,7 +147,7 @@ describe('Agent.Tool.load', () => {
         expect(loaded.map(one => one.path.split(/[\\/]/).pop())).toEqual(['good.ts', 'norun.ts', 'spin.ts', 'syntax.ts', 'missing.ts'])
         const { model, calls } = script([{ calls: [{ name: 'good' }] }, { text: '好' }])
         const warnings: string[] = []
-        const agent = Agent.create({ model, tools: loaded, stream: false, loop: { idleRounds: 1 } })
+        const agent = Agent.create({ model, tools: loaded, request: { stream: false }, loop: { idleRounds: 1 } })
         await agent.send('hi', { onEvent: event => { if (event.type === 'warning') warnings.push(event.message) } })
         expect(toolNames(calls[0])).toEqual(['good'])
         expect(warnings).toHaveLength(4)                                   // 两轮请求，同一个坏文件只警告一次
@@ -168,7 +168,7 @@ describe('Agent.Tool.load', () => {
             if (event.type === 'warning') warnings.push(event.message)
             if (event.type === 'step' && event.step === 1) rewrite(tool('b', 'return "新"'))   // 第一轮结束时改文件
         }
-        const agent = Agent.create({ model, tools: [loaded!], stream: false, loop: { idleRounds: 1 } })
+        const agent = Agent.create({ model, tools: [loaded!], request: { stream: false }, loop: { idleRounds: 1 } })
         await agent.send('1', { onEvent })
         expect(toolNames(calls[0])).toEqual(['a'])
         expect(toolNames(calls[1])).toEqual(['b'])                         // 下一轮就是新名字
@@ -196,7 +196,7 @@ describe('工具子进程细节', () => {
             'ctx.ts': "export default { name: 'ctx', description: 'x', parameters: { type: 'object' }, run(_args, { toolCallId, signal, onOutput }) { onOutput('stderr', '进度'); return toolCallId + ':' + signal.aborted } }\n",
         })
         const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'steps', id: 'g' }, { name: 'oom', id: 'o' }, { name: 'env', id: 'e' }, { name: 'ctx', id: 'c' }] }, { text: '好' }])
-        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 1 } })
+        const agent = Agent.create({ model, tools: dir, request: { stream: false }, loop: { idleRounds: 1 } })
         const outputs: { toolCallId: string; stream: string; data: string; at: number }[] = []
         const started = Date.now()
         await agent.send('hi', { onEvent: event => { if (event.type === 'tool-output') { const { type: _type, ...output } = event; outputs.push({ ...output, at: Date.now() - started }) } } })

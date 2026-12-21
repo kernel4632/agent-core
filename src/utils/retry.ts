@@ -5,7 +5,7 @@
     const reply = await retry(attempt => send(attempt), { maxTries: 3, maxElapsed: 60000, timeout: 30000, signal, onRetry })
 
 规则（照抄 Roo Code 的退避策略）：
-- 默认任何错误都重试，除了 kind 为 'aborted'（用户取消）和 'overflow'（上下文超长，交给 loop 压缩后重发）；
+- 默认任何错误都重试，除了 kind 为 'aborted'（用户取消）和 'overflow'（上下文超长：重试也没用，记成错误，下一轮 loop 先压缩）；
 - 宿主的 filter 命中时不重试：函数返回 false；或对象里 shouldRetry 返回 false、命中 skipCodes / skipKinds / skipText 任一项；
 - 退避从 baseDelay 开始每次 ×2，单次不超过 maxDelay；maxTries 和 maxElapsed 谁先到谁停；
 - 每次尝试都套一个 timeout 限时信号；超时的错误由 classify 贴成 'timeout'，照常参与重试；
@@ -15,7 +15,7 @@
 */
 
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { Config, RetryOptions } from '../types.ts'
+import type { RetryOptions } from '../types.ts'
 import { classify, cancelled, tell } from './errors.ts'
 
 // 默认退避基数 5 秒、单次上限 10 分钟（Roo Code 的取值）；次数和总时长默认不限。
@@ -24,14 +24,6 @@ export const DEFAULT_MAX_DELAY = 600000
 
 // 一次尝试拿到的上下文：第几次（从 1 开始），以及这一次专属的限时 + 取消合并信号。
 export interface Attempt { attempt: number; signal: AbortSignal }
-
-/*
-options：把 config 里的重试字段收拢成 RetryOptions。主请求（loop/run）和压缩请求（loop/compact）都要用，
-所以放在这里，规则只写一处。requestTimeout 作为单次超时传入；没写的字段保持 undefined，由 retry 补默认值。
-*/
-export function options(config: Config): RetryOptions {
-    return { ...config.retry, timeout: config.requestTimeout ?? config.retry?.timeout }
-}
 
 /*
 retry：反复执行 fn 直到成功、命中不重试的错误、次数或总时长用尽，或被取消。
@@ -58,7 +50,7 @@ export async function retry<T>(
             // 用户取消优先于一切：哪怕错误长得像网络错误，也按取消抛出，宿主只需要认 kind 'aborted'。
             if (signal?.aborted) throw cancelled()
             const kind = classify(error, limit)                           // 贴上 kind：限时到点会被判成 'timeout'。
-            if (kind === 'aborted' || kind === 'overflow') throw error    // 取消不重试；超长交给 loop 压缩后重发。
+            if (kind === 'aborted' || kind === 'overflow') throw error    // 取消不重试；超长重试也没用，交给下一轮 loop 压缩。
             // 宿主过滤：函数返回 false 不重试；对象的 shouldRetry 返回 false、或命中任一 skip 维度不重试。
             const target = error as Record<string, any>
             if (typeof filter === 'function' && filter(error) === false) throw error

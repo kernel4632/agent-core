@@ -24,12 +24,12 @@ const server = Bun.serve({
     },
 })
 
-// --- 创建 Agent：配置平铺；tools 是工具对象数组，这里用 Agent.Tool.load 把 tools/ 目录里的工具文件读成对象 ---
+// --- 创建 Agent：连接字段写在顶层，请求参数收在 request；tools 是工具对象数组，这里用 Agent.Tool.load 把 tools/ 目录里的工具文件读成对象 ---
 const agent = Agent.create({
     baseURL: `http://127.0.0.1:${server.port}/v1`,
     apiKey: 'k',        // 假模型不校验。
     model: 'mock',
-    stream: false,      // 非流式，响应形状最简单。
+    request: { stream: false },     // 非流式，响应形状最简单。
     system: '你是一个助手，需要打招呼时请调用 say_hello 工具。',
     loop: { idleRounds: 1 },    // 演示用：模型一停手就结束。
     tools: await Agent.Tool.load([fileURLToPath(new URL('./tools', import.meta.url))]),

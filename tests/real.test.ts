@@ -39,10 +39,10 @@ const relays = new Map<number, Relay>()                                   // 一
 const relayOf = (port: number) => relays.get(port) ?? relays.set(port, start({ mode: RECORD ? 'record' : 'replay', port })).get(port)!
 afterAll(() => { for (const relay of relays.values()) relay.stop() })
 
-// 场景公共参数：Agent.LLM.ask 用 request()，Agent.create 用 config()；重试最多 1 次、单次 5 分钟（录制时防止无限重试烧额度）。
-const base = (m: Target, scenario: string) => ({ model: m.model, protocol: m.protocol, baseURL: relayOf(m.port).url(m.protocol, m.model, scenario, m.base), apiKey: KEY, maxTokens: 400 })
-const request = (m: Target, scenario: string, extra: Partial<AskRequest> = {}): AskRequest => ({ ...base(m, scenario), messages: [], retry: { maxTries: 1, timeout: 400_000, baseDelay: 10 }, ...extra })
-const config = (m: Target, scenario: string, extra: Partial<Config> = {}): Config => ({ ...base(m, scenario), requestTimeout: 400_000, retry: { maxTries: 1, baseDelay: 10 }, loop: { idleRounds: 1 }, ...extra })
+// 场景公共参数：Agent.LLM.ask 用 request()（请求参数平铺），Agent.create 用 config()（请求参数收在 config.request）；重试最多 1 次、单次 5 分钟（录制时防止无限重试烧额度）。
+const base = (m: Target, scenario: string) => ({ model: m.model, protocol: m.protocol, baseURL: relayOf(m.port).url(m.protocol, m.model, scenario, m.base), apiKey: KEY })
+const request = (m: Target, scenario: string, extra: Partial<AskRequest> = {}): AskRequest => ({ ...base(m, scenario), maxTokens: 400, messages: [], retry: { maxTries: 1, timeout: 400_000, baseDelay: 10 }, ...extra })
+const config = (m: Target, scenario: string, extra: Partial<Config> = {}): Config => ({ ...base(m, scenario), retry: { maxTries: 1, timeout: 400_000, baseDelay: 10 }, loop: { idleRounds: 1 }, ...extra, request: { maxTokens: 400, ...extra.request } })
 const user = (content: string) => [{ role: 'user' as const, content }]
 // 收集事件，返回按类型拼好的流式全文，用来和返回值逐字核对。
 const collect = (events: Event[] = []) => ({ events, onEvent: (event: Event) => void events.push(event), joined: (type: 'text' | 'reasoning') => events.map(one => (one.type === 'text-delta' || one.type === 'reasoning-delta') && one.type === `${type}-delta` && !one.compact ? one.text : '').join('') })
@@ -100,7 +100,7 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
 
     // responses + reasoning 'send'：加密思考进 history，第二轮把它当完整条目发回（encrypted_content），不发 item_reference。
     if (m.protocol === 'responses') test('reasoning-send：思考原样回传的多轮对话', async () => {
-        const agent = Agent.create(config(m, 'reasoning-send', { reasoning: 'send', maxTokens: 2000, provider: { providerOptions: m.think } }))
+        const agent = Agent.create(config(m, 'reasoning-send', { request: { reasoning: 'send', maxTokens: 2000, provider: { providerOptions: m.think } } }))
         await agent.send('一个正整数除以 3 余 2、除以 5 余 3、除以 7 余 2，最小是几？只给数字')
         expect((await agent.send('再加 100 是多少？只给数字')).text).toContain('123')
         expect(parts(agent.history, 'reasoning').some((part: any) => part.providerOptions?.openai?.reasoningEncryptedContent)).toBe(true)
@@ -132,7 +132,7 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
 
     test('text-tools：文字工具模式，history 里仍是标准 tool-call 块', async () => {
         const { onEvent, joined } = collect()
-        const agent = Agent.create({ ...config(m, 'text-tools', { textTools: true, loop: { idleRounds: 2 }, maxTokens: m.toolTokens ?? 400 }), tools: dir })
+        const agent = Agent.create({ ...config(m, 'text-tools', { request: { textTools: true, maxTokens: m.toolTokens ?? 400 }, loop: { idleRounds: 2 } }), tools: dir })
         // claude 常要提醒一次才开始调用，故 idleRounds 2；听话的模型会"回答→被提醒→再调一次"永不收尾（见报告），第 10 轮强停省额度。
         const answer = await agent.send('先用 add 计算 1+2，拿到结果后再用 add 把这个结果加 3。必须一步一步调用工具，不要心算，最后只回复最终数字。', { onEvent: event => { onEvent(event); if (event.type === 'step' && event.step >= 10) agent.stop() } })
         const values = parts(agent.history, 'tool-result').map((part: any) => part.output.value)

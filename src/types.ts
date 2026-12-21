@@ -41,8 +41,28 @@ export interface CompactModel {
 }
 
 // 循环收尾：idleRounds 连续几轮不调工具就结束（默认 1，Infinity 则永不因此结束）；
-// idleReminder 是没调工具、还没到上限时临时挂上的提醒，不进 history。
-export interface LoopOptions { idleRounds?: number; idleReminder?: string }
+// idleReminder 是没调工具、还没到上限时临时挂上的提醒，不进 history；
+// isAnswerToolSplit 给「回答」和「是否调用工具」分开的模型（如 GPT 的 response 协议转成 chat）：打开后第一次没调工具不提醒，从第二次起才提醒。
+export interface LoopOptions { idleRounds?: number; idleReminder?: string; isAnswerToolSplit?: boolean }
+
+// 怎么发请求：主请求和压缩请求都从这里取，组装时平铺进 AskRequest。
+export interface RequestOptions {
+    stream?: boolean
+    maxTokens?: number                        // 单次生成的最大输出 token（压缩请求不沿用）
+    provider?: Record<string, unknown>        // 原样透传给 AI SDK 的生成参数
+    cache?: CacheOption
+    includeUsage?: boolean                    // chat 协议流式时请求 usage（stream_options），默认 true；不认这个字段的中转站设 false
+    reasoning?: ReasoningMode                 // 历史里的思考内容发不发回模型，默认 'strip'
+    textTools?: boolean                       // 显式开关：打开后用文字协议模拟工具调用（压缩请求不用）
+}
+
+// 压缩：什么时候压、用什么压、一次压多少。上下文预算 maxContextTokens 留在 Config 顶层（build 和压缩都用）。
+export interface CompactOptions {
+    fn?: CompactFn                            // 自定义压缩：吃进 history，返回要追加的消息；不设则用内置总结压缩
+    model?: CompactModel                      // 压缩用的模型；不设则用主模型
+    front?: number                            // 一次压缩取前面多少：压缩模型上下文上限的比例，默认 0.8
+    threshold?: number                        // 估算达到预算的这个比例就压缩，默认 0.8
+}
 
 // 自定义压缩：传入当前 history 和取消信号，返回要追加进 history 的消息（默认实现追加一条 role:'compact' 总结）。
 export type CompactFn = (history: Message[], ctx: { signal?: AbortSignal }) => Promise<CompactOutput> | CompactOutput
@@ -72,25 +92,14 @@ export interface Config {
     apiKey?: string
     protocol?: Protocol
     system?: string
-    stream?: boolean
-    cache?: CacheOption
-    textTools?: boolean                       // 显式开关：打开后用文字协议模拟工具调用
     media?: MediaSwitch                       // 发给模型的媒体类型开关；没开的换成占位文字，不报错、不改 history
-    includeUsage?: boolean                    // chat 协议流式时请求 usage（stream_options），默认 true；不认这个字段的中转站设 false
-    reasoning?: ReasoningMode                 // 历史里的思考内容发不发回模型，默认 'strip'
-    provider?: Record<string, unknown>        // 原样透传给 AI SDK 的生成参数
-    maxTokens?: number                        // 单次生成的最大输出 token
+    request?: RequestOptions                  // 怎么发请求：流式、输出上限、透传参数、缓存、思考回传、文字工具
     maxToolOutput?: number                    // 单个工具结果最多保留多少字符；默认不截断（截断时保留开头 70% + 结尾 30%）
     parallelTools?: boolean                   // 同一轮多个工具调用是否并行执行，默认 true；设 false 时按调用顺序逐个「审一个、跑一个」
     maxContextTokens?: number                 // 上下文预算，默认 128000；Infinity 关闭自动压缩
-    compactThreshold?: number                 // 估算达到预算的这个比例就压缩，默认 0.8
-    compact?: CompactFn                       // 自定义压缩：吃进 history，返回要追加的消息；不设则用内置总结压缩
-    compactModel?: CompactModel               // 压缩用的模型；不设则用主模型
-    compactFront?: number                     // 一次压缩取前面多少：压缩模型上下文上限的比例，默认 0.8
-    isAnswerToolSplit?: boolean                  // 回答与是否调用工具分开的模型（如 GPT 的 response 协议转成 chat）：打开后第一次没调工具不提醒，从第二次起才提醒
-    loop?: LoopOptions                        // 循环收尾：连续几轮不调工具就结束、提醒文字
-    requestTimeout?: number
-    retry?: RetryOptions
+    compact?: CompactOptions                  // 压缩：自定义函数、压缩模型、一次压多少、阈值
+    loop?: LoopOptions                        // 循环收尾：连续几轮不调工具就结束、提醒文字、回答与调工具分开的模型
+    retry?: RetryOptions                      // 重试与单次超时（retry.timeout）
 }
 
 // ---------- 2. 历史消息 ----------
@@ -176,7 +185,7 @@ export interface AskRequest {
     signal?: AbortSignal
 }
 
-// 为什么压缩：auto = 估算到阈值；overflow = 模型报上下文超长后强制压缩再重发；manual = 宿主调 agent.compact()。
+// 为什么压缩：auto = 估算到阈值；overflow = 上一轮模型报上下文超长（错误已记进 history），这一轮先压；manual = 宿主调 agent.compact()。
 export type CompactReason = 'auto' | 'overflow' | 'manual'
 
 // 估算比例的来源：usage = 真实用量学到的；host = 宿主给的冷启动 contextRatio；default = 默认 0.6。

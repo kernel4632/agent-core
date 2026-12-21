@@ -346,14 +346,14 @@ describe('utils', () => {
         expect(off[1].content).toBe('纯文字结果')
     })
 
-    test('decide：tool-stop 优先；没调工具默认就提醒；isAnswerToolSplit 时第一次不提醒；到上限 no-tool', () => {
+    test('decide：tool-stop 优先；没调工具默认就提醒；loop.isAnswerToolSplit 时第一次不提醒；到上限 no-tool', () => {
         const reply = { text: '', reasoning: '', toolCalls: [], usage: {} as any, request: { model: 'm', start: 0, duration: 0 }, messages: [] }
         const result = { toolCallId: 'x', toolName: 't', input: {}, output: {}, stop: true }
         expect(decide({ reply, results: [result], idle: 0 }, { model: 'm' })).toEqual({ action: 'end', reason: 'tool-stop' })
         expect(decide({ reply, results: [], idle: 1 }, { model: 'm', loop: { idleRounds: 3, idleReminder: '提醒' } })).toEqual({ action: 'remind', reminder: '提醒' })
         expect(decide({ reply, results: [], idle: 2 }, { model: 'm', loop: { idleRounds: 3, idleReminder: '提醒' } })).toEqual({ action: 'remind', reminder: '提醒' })
-        expect(decide({ reply, results: [], idle: 1 }, { model: 'm', isAnswerToolSplit: true, loop: { idleRounds: 3 } })).toEqual({ action: 'continue' })
-        expect(decide({ reply, results: [], idle: 2 }, { model: 'm', isAnswerToolSplit: true, loop: { idleRounds: 3, idleReminder: '提醒' } })).toEqual({ action: 'remind', reminder: '提醒' })
+        expect(decide({ reply, results: [], idle: 1 }, { model: 'm', loop: { idleRounds: 3, isAnswerToolSplit: true } })).toEqual({ action: 'continue' })
+        expect(decide({ reply, results: [], idle: 2 }, { model: 'm', loop: { idleRounds: 3, idleReminder: '提醒', isAnswerToolSplit: true } })).toEqual({ action: 'remind', reminder: '提醒' })
         expect(decide({ reply, results: [], idle: 1 }, { model: 'm' })).toEqual({ action: 'end', reason: 'no-tool' })
         expect(decide({ reply, results: [], idle: 1 }, { model: 'm', loop: { idleRounds: 1 } })).toEqual({ action: 'end', reason: 'no-tool' })
         expect(decide({ reply, results: [], idle: 9 }, { model: 'm', loop: { idleRounds: Infinity } })).toEqual({ action: 'remind', reminder: expect.any(String) })
