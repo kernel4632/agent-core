@@ -77,7 +77,7 @@ request: {
 计时只算成功的那次尝试（失败的尝试各记一条 `error`）。这些字段只存在 history 里，发给模型时和 `id` 一起去掉。
 
 **⑤ 停不停由模型和工具决定，没有"最大轮数"。** 模型不调工具、还没到上限时，默认直接临时挂一句提醒再问（不进 history）。
-连续 `loop.idleRounds` 轮（默认 3）都不调才结束；工具返回 `stop: true` 立即结束。提醒文字由 `loop.idleReminder` 决定，只挂在下一次请求上。
+连续 `loop.idleRounds` 轮（默认 1）都不调才结束；工具返回 `stop: true` 立即结束。提醒文字由 `loop.idleReminder` 决定，只挂在下一次请求上。
 `isAnswerToolSplit` 打开后，第一次没调工具不提醒，从第二次起才提醒。这个开关给「回答」和「是否调用工具」分开的模型用，例如把 GPT 的 response 协议转成 chat 协议的模型。
 没有可用工具时也不另做判断，照同样的规则走。
 
@@ -298,7 +298,7 @@ agent.tools = [...agent.tools, ...github]
 | `compactModel` | 主模型 | 压缩用的模型：`{ model, baseURL?, apiKey?, protocol?, maxContextTokens? }`。不设则用主模型。`maxContextTokens` 是压缩模型自己的上下文上限 |
 | `compactFront` | `0.8` | 一次压缩取前面多少：压缩模型上下文上限的这个比例。按轮切开，不拆开工具调用和它的结果 |
 | `isAnswerToolSplit` | `false` | 给「回答」和「是否调用工具」分开的模型，例如把 GPT 的 response 协议转成 chat 协议的模型。打开后，第一次没调工具不提醒，从第二次起才提醒 |
-| `loop` | `{ idleRounds: 3, idleReminder: 内置 }` | 连续几轮不调工具就结束，以及没调工具、还没到上限时临时挂上的提醒（不进 history）。`idleRounds: Infinity` 则永不因此结束 |
+| `loop` | `{ idleRounds: 1, idleReminder: 内置 }` | 连续几轮不调工具就结束，以及没调工具、还没到上限时临时挂上的提醒（不进 history）。`idleRounds: Infinity` 则永不因此结束 |
 | `retryMaxTries` / `retryMaxElapsed` | 不限 | 重试次数 / 总时长上限 |
 | `retryBaseDelay` / `retryMaxDelay` | `5000` / `600000` | 指数退避基数 / 单次上限（毫秒） |
 | `requestTimeout` | 不限 | 单次请求超时（毫秒） |

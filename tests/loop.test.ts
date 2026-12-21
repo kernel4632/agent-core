@@ -19,13 +19,13 @@ describe('结束原因', () => {
         const answer = await Agent.create({ model, stream: false }).send('hi')
         expect(answer.reason).toBe('no-tool')
         expect(answer.text).toBe('你好')
-        expect(calls.length).toBe(3)
+        expect(calls.length).toBe(1)
     })
 
     test('连续 idleRounds 轮不调工具：第一次没调就挂临时提醒（不进 history），第 N 轮结束为 no-tool', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model, calls } = script([{ text: '一' }, { text: '二' }, { text: '三' }])
-        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleReminder: '请用工具' } })
+        const agent = Agent.create({ model, tools: dir, stream: false, loop: { idleRounds: 3, idleReminder: '请用工具' } })
         const answer = await agent.send('hi')
         expect(answer.reason).toBe('no-tool')
         expect(calls.length).toBe(3)
@@ -37,7 +37,7 @@ describe('结束原因', () => {
     test('isAnswerToolSplit 打开时：第一次没调工具不提醒，第二次之后才提醒', async () => {
         const dir = await tools({ 'a.ts': tool('a', 'return 1') })
         const { model, calls } = script([{ text: '一' }, { text: '二' }, { text: '三' }])
-        const agent = Agent.create({ model, tools: dir, stream: false, isAnswerToolSplit: true, loop: { idleReminder: '请用工具' } })
+        const agent = Agent.create({ model, tools: dir, stream: false, isAnswerToolSplit: true, loop: { idleRounds: 3, idleReminder: '请用工具' } })
         const answer = await agent.send('hi')
         expect(answer.reason).toBe('no-tool')
         expect(calls.length).toBe(3)

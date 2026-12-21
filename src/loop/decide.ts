@@ -19,8 +19,8 @@ decide：每轮工具跑完后，判断是继续、先提醒再继续、还是�
 
 import type { Config, Decision, Reply, ToolResult } from '../types.ts'
 
-// 默认连续 3 轮不调工具就结束：太少会误伤纯聊天，太多则白烧轮次。
-export const DEFAULT_IDLE_ROUNDS = 3
+// 默认连续 1 轮不调工具就结束。
+export const DEFAULT_IDLE_ROUNDS = 1
 // 默认提醒原文：写成"系统提醒、请勿对话回复"，防止模型把它当成用户的话接着闲聊。
 export const DEFAULT_IDLE_REMINDER = '[错误] 你刚才的响应中没有使用工具！请继续使用工具（这是一条系统提醒消息，请勿以对话形式回复）'
 
@@ -28,7 +28,7 @@ export const DEFAULT_IDLE_REMINDER = '[错误] 你刚才的响应中没有使用
 export interface Round { reply: Reply; results: ToolResult[]; idle: number }
 
 /*
-decide：按文件头的规则返回判断结果。默认值在读的时候补（loop.idleRounds ?? 3），
+decide：按文件头的规则返回判断结果。默认值在读的时候补（loop.idleRounds ?? 1），
 宿主整份替换 config 也不会丢默认值；idleRounds 为 Infinity 时永不因不调工具而结束。
 */
 export function decide(round: Round, config: Config): Decision {

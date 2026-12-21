@@ -40,7 +40,7 @@ export interface CompactModel {
     maxContextTokens?: number
 }
 
-// 循环收尾：idleRounds 连续几轮不调工具就结束（默认 3，Infinity 则永不因此结束）；
+// 循环收尾：idleRounds 连续几轮不调工具就结束（默认 1，Infinity 则永不因此结束）；
 // idleReminder 是没调工具、还没到上限时临时挂上的提醒，不进 history。
 export interface LoopOptions { idleRounds?: number; idleReminder?: string }
 
