@@ -50,8 +50,9 @@ jobs:
           [ "$tag" = "$pkg" ] || { echo "版本号对不上，先跑 npm run bump 再打标签"; exit 1; }
 
       # npm pack 会先触发 prepack（构建 + 产物自检），自检不过不会产出。
-      - run: npm pack --filename agent-core.tgz
+      # npm pack 产出 kernel4632-agent-core-X.Y.Z.tgz；复制一份叫 agent-core.tgz 供 latest 链接用。
       - run: npm pack
+      - run: cp kernel4632-agent-core-*.tgz agent-core.tgz
 
       # 建 Release；万一这个标签已经建过（重复触发），改成补传附件，不报错。
       # 幂等是这个任务该有的性质：同样一个标签跑几次，结果都一样。
