@@ -27,7 +27,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test tests/",
+    "test": "node --test",
     "build": "node scripts/build.ts",
     "prepack": "node scripts/build.ts",
     "prepublishOnly": "node --test tests/",
