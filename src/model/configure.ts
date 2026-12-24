@@ -29,6 +29,7 @@ configure 只做翻译，不发请求、不重试、不处理文字工具（那�
 */
 
 import type { LanguageModel, ModelMessage } from 'ai'
+import { createHash } from 'node:crypto'
 import { createOpenAI } from '@ai-sdk/openai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { createAnthropic } from '@ai-sdk/anthropic'
@@ -52,7 +53,8 @@ export function configure(request: AskRequest, system: string | undefined, messa
     const cache = typeof model === 'string' ? request.cache ?? true : false
     const cacheOptions = typeof cache === 'object' ? cache : {}
     // 缓存键只取"这段对话从哪开始"：同一个 Agent 的连续请求开头相同，自然落在同一个键上。
-    const cacheKey = cacheOptions.key ?? `agent:${baseURL}:${model}:${Bun.hash(system ?? '')}`
+    // 哈希用 node:crypto：取 system 的 sha256 前 16 位，稳定、够短、不碰撞，Bun、Node 一致。
+    const cacheKey = cacheOptions.key ?? `agent:${baseURL}:${model}:${createHash('sha256').update(system ?? '').digest('hex').slice(0, 16)}`
 
     let languageModel: LanguageModel
     if (typeof model !== 'string') languageModel = model

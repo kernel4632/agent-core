@@ -1,14 +1,14 @@
 /*
-一条命令发版：bun run release <major|minor|patch>
+一条命令发版：node scripts/release.ts <major|minor|patch>
 
-    bun run release patch    只修了问题、改文档
-    bun run release minor    加了新能力
-    bun run release major    不兼容的改动
+    node scripts/release.ts patch    只修了问题、改文档
+    node scripts/release.ts minor    加了新能力
+    node scripts/release.ts major    不兼容的改动
 
 它做的事：
   1. 检查工作区干净、在 main 分支上
   2. 本地先跑一遍测试（不过就停，别把坏版本推上去）
-  3. 升版本号（就是 bun run bump）
+  3. 升版本号（就是 node scripts/bump.ts）
   4. 提交「release: vX.Y.Z」，打标签 vX.Y.Z，推送代码和标签
 
 推送标签之后，GitHub Actions（.github/workflows/release.yml）自动：
@@ -19,20 +19,21 @@
 */
 
 import { fileURLToPath } from 'node:url'
-import { repository } from '../package.json'
+import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 
 const root = fileURLToPath(new URL('../', import.meta.url)) // 必须是路径字符串：Windows 上传 URL 对象给 cwd，spawn 会找不到 git。
-const slug = new URL(repository.url.replace(/^git\+/, '')).pathname.replace(/^\/|\.git$/g, '')
+const slug = new URL(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).repository.url.replace(/^git\+/, '')).pathname.replace(/^\/|\.git$/g, '')
 
 const run = (command: string, args: string[]): string => {
-    const result = Bun.spawnSync([command, ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
+    const result = spawnSync(command, args, { cwd: root })
     const out = result.stdout.toString().trim()
-    if (result.exitCode !== 0) throw new Error(`${command} ${args.join(' ')} 失败：\n${result.stderr.toString().trim() || out}`)
+    if (result.status !== 0) throw new Error(`${command} ${args.join(' ')} 失败：\n${result.stderr.toString().trim() || out}`)
     return out
 }
 
 const part = process.argv[2]
-if (!part || !['major', 'minor', 'patch'].includes(part)) throw new Error('用法：bun run release <major|minor|patch>')
+if (!part || !['major', 'minor', 'patch'].includes(part)) throw new Error('用法：node scripts/release.ts <major|minor|patch>')
 
 // --- 1. 发布的内容必须是 main 上一个干净的提交 ---
 const dirty = run('git', ['status', '--porcelain'])
@@ -42,10 +43,10 @@ if (branch !== 'main') throw new Error(`只能在 main 分支发版，当前在 
 
 // --- 2. 本地先测一遍：不过就别推，省得 GitHub 那边白跑一趟 ---
 console.log('本地测试…')
-run('bun', ['test'])
+run(process.execPath, ['--test'])
 
 // --- 3. 升版本号 ---
-const bumped = run('bun', ['scripts/bump.ts', part])
+const bumped = run(process.execPath, ['scripts/bump.ts', part])
 const next = bumped.split('→').pop()!.trim()
 const tag = `v${next}`
 console.log(bumped)
@@ -58,4 +59,4 @@ run('git', ['push'])
 run('git', ['push', 'origin', tag])
 
 console.log(`\n已推送 ${tag}，GitHub 正在自动构建发布：https://github.com/${slug}/actions`)
-console.log(`发好后装最新版：bun add https://github.com/${slug}/releases/latest/download/agent-core.tgz`)
+console.log(`发好后装最新版：npm install https://github.com/${slug}/releases/latest/download/agent-core.tgz`)

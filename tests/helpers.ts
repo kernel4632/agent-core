@@ -1,5 +1,5 @@
 /*
-测试共用的夹具：假模型、临时工具目录（及用 Agent.Tool.load 读成的工具对象）。这个文件不叫 *.test.ts，bun test 不会把它当测试。
+测试共用的夹具：假模型、临时工具目录（及用 Agent.Tool.load 读成的工具对象）。这个文件不叫 *.test.ts，node --test 不会把它当测试。
 
 假模型用 AI SDK 自带的 MockLanguageModelV4：按顺序回放一组脚本化的回复，并记下每次收到的请求，
 测试由此断言"这一轮发出去的是什么"（工具表、system、messages），全程没有网络请求。

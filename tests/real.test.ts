@@ -7,13 +7,22 @@
 每个模型一个固定端口（prompt_cache_key 含 baseURL，端口固定请求体才逐字一致）；CROSS 是换协议也能通的组合，各录一次流式文字。
 */
 
-import { describe, expect, test, afterAll } from 'bun:test'
+import { describe, after, test as nodeTest } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Agent } from '../index.ts'
 import type { AskRequest, Config, Event } from '../src/types.ts'
 import { start, type Relay } from '../scripts/relay.ts'
+import { expect } from './expect.ts'
 import { tools } from './helpers.ts'
+
+// bun:test 风格的 test 映射到 node:test：test(name, fn, timeout) 和 test.skipIf(cond)(name, fn)。
+const test: ((name: string, fn: () => any, timeout?: number) => void) & { skipIf: (cond: boolean) => (name: string, fn: () => any) => void } = Object.assign(
+    (name: string, fn: () => any, timeout?: number) => nodeTest(name, timeout !== undefined ? { timeout } : {}, fn),
+    { skipIf: (cond: boolean) => (name: string, fn: () => any) => nodeTest(name, cond ? { skip: true } : {}, fn) },
+)
+const here = dirname(fileURLToPath(import.meta.url))                       // tests/ 目录（原 import.meta.dir）
 
 const RECORD = process.env.RECORD === '1'
 const KEY = RECORD ? process.env.LINGLOFT_API_KEY! : 'replay-key'
@@ -37,7 +46,7 @@ const CROSS: Target[] = ([
 
 const relays = new Map<number, Relay>()                                   // 一个端口一个中转，按需启动，结束后关掉
 const relayOf = (port: number) => relays.get(port) ?? relays.set(port, start({ mode: RECORD ? 'record' : 'replay', port })).get(port)!
-afterAll(() => { for (const relay of relays.values()) relay.stop() })
+after(() => { for (const relay of relays.values()) relay.stop() })
 
 // 场景公共参数：Agent.LLM.ask 用 request()（请求参数平铺），Agent.create 用 config()（请求参数收在 config.request）；重试最多 1 次、单次 5 分钟（录制时防止无限重试烧额度）。
 const base = (m: Target, scenario: string) => ({ model: m.model, protocol: m.protocol, baseURL: relayOf(m.port).url(m.protocol, m.model, scenario, m.base), apiKey: KEY })
@@ -104,7 +113,7 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
         await agent.send('一个正整数除以 3 余 2、除以 5 余 3、除以 7 余 2，最小是几？只给数字')
         expect((await agent.send('再加 100 是多少？只给数字')).text).toContain('123')
         expect(parts(agent.history, 'reasoning').some((part: any) => part.providerOptions?.openai?.reasoningEncryptedContent)).toBe(true)
-        const sent = readFileSync(join(import.meta.dir, 'fixtures', 'real', 'responses', m.model, 'reasoning-send.json'), 'utf8').split('"exchanges"')[1].split('"request"')[2] // 第二次请求起的录制
+        const sent = readFileSync(join(here, 'fixtures', 'real', 'responses', m.model, 'reasoning-send.json'), 'utf8').split('"exchanges"')[1].split('"request"')[2] // 第二次请求起的录制
         expect([sent.includes('"encrypted_content"'), sent.includes('item_reference')]).toEqual([true, false])
     }, WAIT)
 
@@ -142,7 +151,7 @@ for (const m of MODELS) describe(`${m.model}（${m.protocol}）`, () => {
 
     test('image：图片输入', async () => {
         const agent = Agent.create(config(m, 'image', { media: { image: true } }))
-        const image = new Uint8Array(readFileSync(join(import.meta.dir, 'fixtures', 'real', 'red.png')))
+        const image = new Uint8Array(readFileSync(join(here, 'fixtures', 'real', 'red.png')))
         const answer = await agent.send([{ type: 'text', text: '这张图是什么颜色？只回答颜色' }, { type: 'file', data: { type: 'data', data: image }, mediaType: 'image/png' }] as any)
         expect(answer.text).toContain('红')
     }, WAIT)

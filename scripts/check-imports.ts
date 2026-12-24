@@ -12,9 +12,10 @@
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // 项目根与 src 目录（本脚本在 scripts/ 下）。
-const root = resolve(import.meta.dir, '..')
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const src = join(root, 'src')
 
 // 层级：数字越大越高；只允许从高层导入低层。能力模块共享第 2 层。

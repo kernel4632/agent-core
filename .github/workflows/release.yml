@@ -1,12 +1,14 @@
 # 推一个 vX.Y.Z 的标签时自动发版：跑测试、构建、打包、建 GitHub Release，并发布到 npm。
 # 发布包里的版本号和标签对不上就直接失败，避免发错版本。
 #
-# 本地等价的做法是 `bun run release`：它负责升版本号、提交、打标签、推标签，发布仍由这里完成。
+# 本地等价的做法是 `npm run release`：它负责升版本号、提交、打标签、推标签，发布仍由这里完成。
 # 走的是 GitHub 自己的权限，不需要你在电脑上登录 gh。
 #
 # 发 npm 走 Trusted Publishing（OIDC）：用 GitHub 的短期身份令牌换发布权限，
 # 不需要任何 npm token，也不需要验证码。前提是在 npmjs.com 的包设置里把
 # 本仓库（kernel4632/agent-core）和本文件名（release.yml）配成可信发布者。
+#
+# 全程 Node：node --test 跑测试，npm pack 打包（自动触发 prepack 构建），npm publish 发布。
 
 name: Release
 
@@ -31,23 +33,25 @@ jobs:
         with:
           fetch-depth: 0            # 取全历史：发布说明要按"上一个标签..本标签"列出这次的提交
           fetch-tags: true
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v7
         with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - run: bun test
+          node-version: '24'        # 测试直接跑 .ts，要 Node 23.6+
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
 
       # 打包前先核对：package.json 的版本必须等于标签去掉 v 之后的部分。
       - name: 核对版本号和标签一致
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          pkg="$(bun -e "console.log(require('./package.json').version)")"
+          pkg="$(node -e "console.log(require('./package.json').version)")"
           echo "标签=$tag 包=$pkg"
-          [ "$tag" = "$pkg" ] || { echo "版本号对不上，先跑 bun run bump 再打标签"; exit 1; }
+          [ "$tag" = "$pkg" ] || { echo "版本号对不上，先跑 npm run bump 再打标签"; exit 1; }
 
-      # bun pm pack 会先触发 prepack（构建 + 产物自检），自检不过不会产出。
-      - run: bun pm pack --filename agent-core.tgz
-      - run: bun pm pack
+      # npm pack 会先触发 prepack（构建 + 产物自检），自检不过不会产出。
+      - run: npm pack --filename agent-core.tgz
+      - run: npm pack
 
       # 建 Release；万一这个标签已经建过（重复触发），改成补传附件，不报错。
       # 幂等是这个任务该有的性质：同样一个标签跑几次，结果都一样。
@@ -71,16 +75,11 @@ jobs:
 
       # --- 发布到 npm（Trusted Publishing，免 token / 验证码）---
       # 放在建 Release 之后：即使 npm 这步因为还没配可信发布者而失败，GitHub Release 也已经建好了。
-      # npm publish 会自动触发 prepack（bun run build）和 prepublishOnly（bun test），所以这里不用再重复。
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
-          package-manager-cache: false   # 发布构建不使用缓存
+      # npm publish 会自动触发 prepack（构建）和 prepublishOnly（测试），所以这里不用再重复。
       - name: 发布到 npm（这个版本已经在 npm 上就跳过）
         run: |
-          name="$(bun -e "console.log(require('./package.json').name)")"
-          ver="$(bun -e "console.log(require('./package.json').version)")"
+          name="$(node -e "console.log(require('./package.json').name)")"
+          ver="$(node -e "console.log(require('./package.json').version)")"
           if npm view "$name@$ver" version >/dev/null 2>&1; then
             echo "$name@$ver 已经在 npm 上，跳过发布"
           else

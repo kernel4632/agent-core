@@ -22,7 +22,7 @@
 
 推送顺序固定为：改版本号 → 跑测试 → 提交 → 推送。
 
-需要用命令改的话：`bun run bump patch`（或 `minor` / `major`），它只改 version 一处。
+需要用命令改的话：`npm run bump patch`（或 `minor` / `major`），它只改 version 一处。
 
 ## 1.x 之前不保留兼容
 
@@ -36,12 +36,12 @@
 
 ## 代码结构规则（issue #30）
 
-- **TypeScript，运行在 Bun 上**（engines `bun >= 1.4.4`）。源码在 `src/`，包入口是根目录 `index.ts`，脚本在 `scripts/*.ts`。
+- **TypeScript**（engines `node >= 20`）。源码在 `src/`，包入口是根目录 `index.ts`，脚本在 `scripts/*.ts`。
 - **Agent 是唯一的状态持有者。** 公开字段 `config / history / tools / contextRatio / ratios / id`，私有 `#internal`（取消器、当前运行、警告去重）。
   **模块里不允许有任何可变的顶层状态**，需要状态就放进 `#internal`、作为参数往下传。
 - **loop 是 history 唯一的写入者**；history 只增不删（压缩只追加 `role: 'compact'`）。
 - **导入只往下指：** `agent > loop > {context, model, tools} > history > utils > types`。同层能力模块（context / model / tools）互不导入，
-  不允许循环导入。`bun run check` 里的 `scripts/check-imports.ts` 负责检查。
+  不允许循环导入。`npm run check` 里的 `scripts/check-imports.ts` 负责检查。
 - **核心只认工具对象** `{ name, description, parameters, run(args, { signal, toolCallId, onOutput }), timeout?, toModelOutput? }`。
   工具从哪来（内存、文件、MCP）核心不管：读文件的 `Agent.Tool.load` 挂在 `Agent` 上，和 `Agent.LLM.ask` 一样独立于任何实例，loop 不导入它；MCP 由宿主自己包成工具对象，不进核心。
   插件、技能、渲染、开关同样是宿主的概念。工具子进程一律用 `process.execPath` 启动，不写死 `bun`。
@@ -54,7 +54,7 @@
   需要区分对象就挂到一个名字下面（`Tool.load`、`LLM.ask`）。模块内部的函数同样只用一个词（`spawn`、`read`、`verify`）。
   **缩写全大写**：`LLM`、`MCP`、`IPC`。配置字段和回调（`onX`）是属性 / 事件，不受这条约束。
 - **一个 Agent 实例就是一段对话。** 核心里没有"会话 / session"概念，`id` 只给宿主区分实例用，核心不读它；多段对话就建多个实例。
-- **宿主回调一律经 `utils/errors.tell` 调用**：同步抛错和被拒绝的 Promise 都吞掉（Bun 遇到未处理的拒绝会退出进程）；
+- **宿主回调一律经 `utils/errors.tell` 调用**：同步抛错和被拒绝的 Promise 都吞掉（运行时遇到未处理的拒绝会退出进程）；
   需要宿主先做完的事件（`message`、`before-ask`、`tool-approve`、`step`）就 `await tell(...)`，其余事件（流式片段、`tool-output` 等）用 `void tell(...)`。
 - **宿主回调只有 `onEvent` 一个。** 通知和作答都走事件：`before-ask.inject`、`tool-call.deny` 是事件对象上的方法（不会随 SSE 序列化）；其余事件按 `type` 区分的纯数据，宿主可原样转发。
   新的通知只加一种 `Event`，不加新回调；同一件真实发生的事只发一条事件。循环会扣住 ask 中途发出的 `tool-call`，等 assistant 写入 history 后再发一条带真正 `deny` 的。
@@ -69,9 +69,9 @@
 改完代码必须跑这三条，都通过才算完成：
 
 ```bash
-bun run check     # tsc --noEmit + 导入方向检查
-bun test          # 用 ai/test 的 mock 模型，不联网
-bun run build     # 打包 + 临时目录自检 + 生成 dist/types
+npm run check     # tsc --noEmit + 导入方向检查
+npm test          # node --test，用 ai/test 的 mock 模型，不联网
+npm run build     # 打包 + 临时目录自检 + 生成 dist/types
 ```
 
 推到 main 之后，GitHub Actions 也会自动再跑一遍检查、测试和构建（`.github/workflows/ci.yml`）。
@@ -81,7 +81,7 @@ bun run build     # 打包 + 临时目录自检 + 生成 dist/types
 一条命令搞定，自动测 → 升版本号 → 提交 → 打标签 → 推送：
 
 ```bash
-bun run release patch     # 或 minor / major
+npm run release patch     # 或 minor / major
 ```
 
 推送标签后，GitHub Actions（`.github/workflows/release.yml`）自动构建、打包、建 Release、上传附件，
@@ -95,5 +95,5 @@ bun run release patch     # 或 minor / major
 
 npm 发布走 Trusted Publishing，配置是**一次性**的：在 npmjs.com 的包设置里把仓库
 `kernel4632/agent-core` 和工作流 `release.yml` 设为可信发布者（已配好）。之后每次推标签都会
-自动发到 npm，并带上 provenance 来源证明。`bun run publish:npm` 只在包**第一次**还没上 npm 时
+自动发到 npm，并带上 provenance 来源证明。`npm run publish:npm` 只在包**第一次**还没上 npm 时
 手动用一次；日常发版不需要它。（本机 npm 需 ≥ 11.21、Node ≥ 22.14 才能用 `npm trust` 配置可信发布者。）

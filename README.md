@@ -3,7 +3,7 @@
 [![CI](https://github.com/kernel4632/agent-core/actions/workflows/ci.yml/badge.svg)](https://github.com/kernel4632/agent-core/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/kernel4632/agent-core)](https://github.com/kernel4632/agent-core/releases/latest)
 
-一个轻量的 AI Agent 核心包（TypeScript，运行在 Bun 上）。给它一个模型和一组工具对象，
+一个轻量的 AI Agent 核心包（TypeScript）。给它一个模型和一组工具对象，
 它就自动循环"问模型 → 执行工具 → 再问模型"，直到任务完成。工具可以直接在内存里写，也可以用 `Agent.Tool.load` 从文件读（在子进程里跑）。
 
 ---
@@ -130,12 +130,12 @@ flowchart TD
 
 ## 安装
 
-需要 [Bun](https://bun.sh) ≥ 1.4.4（不支持 Node.js）。
+需要 [Node.js](https://nodejs.org) ≥ 20。
 
 ```bash
-bun add @kernel4632/agent-core
+npm install @kernel4632/agent-core
 # 或从 GitHub Release 安装最新版
-bun add https://github.com/kernel4632/agent-core/releases/latest/download/agent-core.tgz
+npm install https://github.com/kernel4632/agent-core/releases/latest/download/agent-core.tgz
 ```
 
 发布包是单文件 `dist/agent-core.js`（依赖全部打进去，工具子进程入口也内联在里面）加 `dist/types/` 类型声明。
@@ -175,7 +175,7 @@ const { reason, text, usage } = await agent.send('请向世界打个招呼', {
 })
 ```
 
-离线可跑的完整示例见 [`examples/minimal`](examples/minimal/)：`bun examples/minimal/main.ts`。
+离线可跑的完整示例见 [`examples/minimal`](examples/minimal/)：`node examples/minimal/main.ts`。
 
 ---
 
@@ -236,7 +236,7 @@ export default {
 
 - **一个文件一个工具对象**，对象上多一个 `path`（绝对路径），宿主据此映射回插件。目录在调用的那一刻展开成 `.ts` / `.js` / `.mjs`（不含 `.d.ts`，不递归），按文件名排序；
   目录里后来新增的文件要再调一次 `Agent.Tool.load`。
-- **每次执行一个子进程。** 用 `process.execPath`（当前 Bun）启动，经 IPC 通信；`stop()` 或超时时直接 SIGKILL，不给工具任何反应时间。
+- **每次执行一个子进程。** 用 `process.execPath`（当前运行时）启动，经 IPC 通信；`stop()` 或超时时直接 SIGKILL，不给工具任何反应时间。
   工具的 stdout / stderr（`console.log`、它起的孙进程的输出）通过 `tool-output` 事件实时转给宿主，不会污染协议。
   崩溃的错误里带上已输出的部分；被系统 SIGKILL（常见于内存不足）和被 `stop()` 取消分开说明。
 - **热更新。** 对象的 `name` / `description` / `parameters` / `timeout` 是 getter：每次读都看一眼文件修改时间，变了就同步重读一次元数据
@@ -464,20 +464,20 @@ src/
 ```
 
 导入只能往下指：`agent > loop > {context, model, tools} > history > utils > types`，同层能力模块互不导入，
-`bun run check` 会检查（`scripts/check-imports.ts`）。
+`npm run check` 会检查（`scripts/check-imports.ts`）。
 
 ---
 
 ## 开发与发布
 
 ```bash
-bun test          # 全部测试（用 ai/test 的 mock 模型，不联网）
-bun run check     # tsc 类型检查 + 导入方向检查
-bun run build     # 打包 dist/agent-core.js + dist/types，并在临时目录自检
+npm test          # 全部测试（node --test，用 ai/test 的 mock 模型，不联网）
+npm run check     # tsc 类型检查 + 导入方向检查
+npm run build     # 打包 dist/agent-core.js + dist/types，并在临时目录自检
 ```
 
 开发时工具子进程直接从 `src/tools/child.ts` 启动；打包时 `scripts/build.ts` 把子进程入口打成文本内联进产物，
-产物里以 `bun -` 从 stdin 启动，不依赖任何包内文件路径。版本与发布流程见 [AGENTS.md](AGENTS.md)。
+产物里以 `node -` 从 stdin 启动，不依赖任何包内文件路径。版本与发布流程见 [AGENTS.md](AGENTS.md)。
 
 ---
 
@@ -488,4 +488,4 @@ bun run build     # 打包 dist/agent-core.js + dist/types，并在临时目录�
 - **不算钱。** `usage` 是原始 token 数。
 - **不做用户、权限和沙箱。** 要拦工具就在 `tool-approve` 上调用 `e.deny()`。
 - **不管并发排队和限流。** 一个实例就是一段对话；要多段对话就建多个实例。
-- **不支持 Node.js。** 子进程、IPC、打包都依赖 Bun。
+- **不绑定运行时。** 子进程、IPC、打包全用标准 `node:` API，Node、Bun 都能跑。

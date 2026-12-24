@@ -5,7 +5,7 @@
 两种用法，一个子进程只做一件事：
 - 读元数据（Agent.Tool.load 和它的 getter 用，可能是同步启动）：环境变量 AGENT_CORE_META 是文件路径，
   导入、校验后把 MARK + { ok, meta | error } 写到 stdout 末尾就退出；工具顶层打的日志在它前面，主进程只认最后一个 MARK；
-- 执行一次：走 Bun 的 IPC 通道（和工具自己的 stdout / stderr 分开，工具随便打日志都不会弄坏协议）：
+- 执行一次：走 IPC 通道（和工具自己的 stdout / stderr 分开，工具随便打日志都不会弄坏协议）：
     子 → 主   { ready: true }                          起来了，可以派活
     主 → 子   { path, args, toolCallId }               执行一次
     子 → 主   { ok: true, output, stop? }              结果（已经过 shape，不截断：截断由主进程统一做）
@@ -15,7 +15,7 @@
 onOutput 就是写本进程的 stdout / stderr。
 工具的 console.log、process.stdout.write、generator 的每次 yield、以及它自己起的孙进程的输出，都写到本进程的 stdout / stderr，
 由 spawn 实时转给宿主（tool-output 事件），工具超时 / 被杀时也靠这些已产出的内容告诉模型"跑到了哪里"。
-孙进程的 stdout / stderr 默认是管道（工具要自己读结果），所以这里接管 Bun.spawn：管道里读到的每段既写到本进程输出，
+孙进程的 stdout / stderr 默认是管道（工具要自己读结果），所以这里接管 child_process.spawn：管道里读到的每段既写到本进程输出，
 也留一份有上限的副本重放给工具，工具照常读 proc.stdout，感觉不到区别。
 
 它隔离的是生命周期，不是权限：工具拥有和宿主相同的权限（读写文件、联网、读环境变量），约束工具是上层的事。
@@ -24,6 +24,8 @@ onOutput 就是写本进程的 stdout / stderr。
 */
 
 import { pathToFileURL } from 'node:url'
+import { Readable } from 'node:stream'
+import { createRequire } from 'node:module'
 import { shape, verify } from './shape.ts'
 
 // 替工具留着的孙进程输出上限（8MB）：正常构建 / 测试日志都装得下，工具永远不读时内存也有天花板。
@@ -46,9 +48,11 @@ export async function main(): Promise<void> {
     const meta = process.env.AGENT_CORE_META
     delete process.env.AGENT_CORE_CHILD
     delete process.env.AGENT_CORE_META
-    // 接管 Bun.spawn：孙进程的管道输出转写到本进程（spawn 实时转给宿主），同时重放给工具自己读。工具指定了别的 stdout / stderr 就不插手。
-    const original = Bun.spawn
-    const relay = (source: ReadableStream<Uint8Array>, write: (text: string) => unknown) => {
+    // 接管 child_process.spawn：孙进程的管道输出转写到本进程（spawn 实时转给宿主），同时重放给工具自己读。
+    // 用 createRequire 拿到 child_process 模块对象再改它的 spawn：工具无论 require 还是 import { spawn }，拿到的都是接管过的这个。
+    const cp = createRequire(import.meta.url)('node:child_process')
+    const original = cp.spawn
+    const relay = (source: AsyncIterable<Buffer>, write: (text: string) => unknown) => {
         const decoder = new TextDecoder()                                 // 每条流各用一个解码器：共用会把被拆开的汉字拼到别的流上。
         const kept: string[] = []                                         // 留给工具读的副本，只保留尾部 KEEP 个字符。
         let size = 0, ended = false, wake = null as (() => void) | null
@@ -66,25 +70,23 @@ export async function main(): Promise<void> {
             ended = true
             wake?.()
         })()
-        const encoder = new TextEncoder()
-        return new ReadableStream<Uint8Array>({                           // 工具拿到的是重放流，原始管道永远只有一个读者。
-            async pull(controller) {
+        return Readable.from((async function* () {                        // 工具拿到的是重放流，原始管道永远只有一个读者。
+            for (;;) {
                 while (!kept.length && !ended) await new Promise<void>(resolve => { wake = resolve })
-                if (kept.length) { const item = kept.shift()!; size -= item.length; controller.enqueue(encoder.encode(item)) }
-                else controller.close()
-            },
-        })
+                if (!kept.length) return
+                const item = kept.shift()!
+                size -= item.length
+                yield Buffer.from(item)
+            }
+        })())
     }
-    Bun.spawn = ((...args: any[]) => {
-        const options = (Array.isArray(args[0]) ? args[1] : args[0]) ?? {}
-        const child = original(...(args as [any, any]))
-        const stdout = options.stdout === undefined || options.stdout === 'pipe' ? relay(child.stdout as any, text => process.stdout.write(text)) : child.stdout
-        const stderr = options.stderr === 'pipe' ? relay(child.stderr as any, text => process.stderr.write(text)) : child.stderr
-        return new Proxy(child, {                                         // stdout / stderr 换成重放流，kill()、exited 这些照常可用。
-            get: (target, property) => property === 'stdout' ? stdout : property === 'stderr' ? stderr
-                : typeof (target as any)[property] === 'function' ? (target as any)[property].bind(target) : (target as any)[property],
-        })
-    }) as typeof Bun.spawn
+    cp.spawn = ((...args: any[]) => {
+        const child = original(...args)
+        // stdout / stderr 是管道（默认）就换成重放流；inherit / ignore 时为 null，孙进程直连本进程输出，不插手。
+        if (child.stdout) child.stdout = relay(child.stdout, text => process.stdout.write(text))
+        if (child.stderr) child.stderr = relay(child.stderr, text => process.stderr.write(text))
+        return child
+    })
     const flush = () => new Promise(resolve => process.stdout.write('', resolve)) // 先让已写出的输出落到管道里再收尾。
     if (meta !== undefined) {
         let answer: unknown

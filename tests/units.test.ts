@@ -3,7 +3,10 @@
 输出成形、token 估算与校准、decide。这些都是纯函数（或只改传进去的对象），不起进程、不问模型。
 */
 
-import { describe, expect, test } from 'bun:test'
+import { describe, test } from 'node:test'
+import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { expect } from './expect.ts'
 import type { Message, State } from '../src/types.ts'
 import { build } from '../src/context/build.ts'
 import { append, turns, unanswered } from '../src/history.ts'
@@ -34,6 +37,19 @@ const withSummary = (n: number, size = 10) => {
     return history
 }
 const texts = (messages: any[]) => messages.map(message => typeof message.content === 'string' ? message.content.slice(0, 3) : message.content[0].text.slice(0, 3))
+// 起一个本地假模型服务：每个请求把 body 收进 bodies，回固定 JSON。node:http 版，port 0 自动分配。
+const fakeServer = (answer: unknown, bodies: any[]) => {
+    const server = createServer(async (req, res) => {
+        const chunks: Buffer[] = []
+        for await (const c of req) chunks.push(c)
+        bodies.push(JSON.parse(Buffer.concat(chunks).toString() || 'null'))
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify(answer))
+    })
+    return new Promise<{ port: number; close: () => void }>(resolve => {
+        server.listen(0, () => resolve({ port: (server.address() as any).port, close: () => { server.closeAllConnections(); server.close() } }))
+    })
+}
 
 describe('context/build', () => {
     test('没有 until 的总结覆盖它前面的全部原文；总结后的原文保留；总结折进 system', () => {
@@ -303,11 +319,11 @@ describe('utils', () => {
     })
 
     test('responses 一律关 store、发全文而不是 item_reference；reasoning send 再请求加密思考（本地模拟）', async () => {
-        const recorded = JSON.parse(await Bun.file(new URL('./fixtures/real/responses/gpt-sol-latest/text-generate.json', import.meta.url)).text())
+        const recorded = JSON.parse(await readFile(new URL('./fixtures/real/responses/gpt-sol-latest/text-generate.json', import.meta.url), 'utf8'))
         const answer = JSON.parse(recorded.exchanges[0].response.chunks.join(''))      // 真实回复，前面插一条带加密内容的思考条目
         answer.output.unshift({ type: 'reasoning', id: 'rs_2', encrypted_content: 'ENC2', summary: [] })
         const bodies: any[] = []
-        const server = Bun.serve({ port: 0, async fetch(request) { bodies.push(await request.json()); return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } }) } })
+        const server = await fakeServer(answer, bodies)
         const messages: any[] = [{ role: 'user', content: 'hi' }, { role: 'assistant', content: [
             { type: 'reasoning', text: '想过了', providerOptions: { openai: { itemId: 'rs_1', reasoningEncryptedContent: 'ENC' } } },
             { type: 'text', text: '你好', providerOptions: { openai: { itemId: 'msg_1' } } }] }, { role: 'user', content: '再说一次' }]
@@ -316,7 +332,7 @@ describe('utils', () => {
             const reply = await ask({ ...base, reasoning: 'send', provider: { providerOptions: { openai: { include: ['file_search_call.results'] } } } })
             expect((reply.messages[0]!.content as any[])[0].providerOptions.openai).toMatchObject({ itemId: 'rs_2', reasoningEncryptedContent: 'ENC2' }) // 加密思考进 history
             await ask(base)
-        } finally { server.stop(true) }
+        } finally { server.close() }
         const [send, strip] = bodies
         expect([send.store, send.include]).toEqual([false, ['file_search_call.results', 'reasoning.encrypted_content']])
         expect(send.input[1]).toMatchObject({ type: 'reasoning', id: 'rs_1', encrypted_content: 'ENC', summary: [{ type: 'summary_text', text: '想过了' }] })
@@ -335,9 +351,9 @@ describe('utils', () => {
         ]
         const answer = { id: 'c', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: '好' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }
         const bodies: any[] = []
-        const server = Bun.serve({ port: 0, async fetch(request) { bodies.push(await request.json()); return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } }) } })
+        const server = await fakeServer(answer, bodies)
         const send = (media: Record<string, boolean>) => ask({ model: 'm', baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'k', protocol: 'chat', stream: false, retry: { maxTries: 0 }, messages: build(stateOf(history, { media }), {}).messages })
-        try { await send({ image: true }); await send({ image: false }) } finally { server.stop(true) }
+        try { await send({ image: true }); await send({ image: false }) } finally { server.close() }
         const [on, off] = bodies.map(body => body.messages.filter((message: any) => message.role === 'tool'))
         expect(on[0].content).toEqual([{ type: 'text', text: '截图' }, { type: 'image_url', image_url: { url: `data:image/png;base64,${big}` } }]) // 多段内容，图是 image_url
         expect(on[1].content).toBe('纯文字结果')                                          // 没有媒体的文字结果仍是字符串

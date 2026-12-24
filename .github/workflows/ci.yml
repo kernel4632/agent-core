@@ -3,6 +3,8 @@
 #
 # Linux 和 Windows 都跑：这个包在 Windows 上开发，工具子进程、路径、编码这些
 # 最容易只在某一个平台出问题（实测过发版脚本只在 Windows 上找不到 git）。
+#
+# 全程 Node：node --test 跑测试（Node 23.6+ 直接执行 .ts，不需要额外 flag），npm 装依赖和跑脚本。
 
 name: CI
 
@@ -25,10 +27,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v7
         with:
-          bun-version: 1.4.4         # 和 package.json 的 engines 对齐
-      - run: bun install --frozen-lockfile
-      - run: bun run check       # tsc 类型检查 + 导入方向检查
-      - run: bun test
-      - run: bun run build
+          node-version: '24'       # 测试直接跑 .ts，要 Node 23.6+（类型剥离默认开）
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run check       # tsc 类型检查 + 导入方向检查
+      - run: npm test             # node --test tests/
+      - run: npm run build        # node scripts/build.ts，含临时目录自检

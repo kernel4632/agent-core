@@ -3,11 +3,14 @@
 流式片段、上下文超长重发、自动 / 手动压缩、比例按模型名记账、文字工具开关。全部用假模型，没有网络。
 */
 
-import { describe, expect, test } from 'bun:test'
+import { describe, test } from 'node:test'
+import { createServer } from 'node:http'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { APICallError } from 'ai'
 import { Agent } from '../index.ts'
 import type { Message, Tool } from '../index.ts'
 import { MockLanguageModelV4 } from 'ai/test'
+import { expect } from './expect.ts'
 import { script, tools, tool, toolNames } from './helpers.ts'
 
 // history 里所有工具结果，按出现顺序。
@@ -151,7 +154,7 @@ describe('宿主改状态，下一轮生效', () => {
 
 describe('工具执行', () => {
     test('一轮多个调用全部并行，结果按调用顺序写回', async () => {
-        const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(400); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
+        const dir = await tools({ 'slow.ts': tool('slow', 'await new Promise(r => setTimeout(r, 400)); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
         const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'fast', id: 'f' }, { name: 'slow', id: 's2' }] }, { text: '完' }])
         const agent = Agent.create({ model, tools: dir, request: { stream: false }, loop: { idleRounds: 1 } })
         const started = Date.now()
@@ -161,7 +164,7 @@ describe('工具执行', () => {
     })
 
     test('并发工具：每个工具一完成就发 tool-result，不等最慢的；history 仍按调用顺序写，tool-result 不重复', async () => {
-        const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(400); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
+        const dir = await tools({ 'slow.ts': tool('slow', 'await new Promise(r => setTimeout(r, 400)); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
         const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'fast', id: 'f' }] }, { text: '完' }])
         const agent = Agent.create({ model, tools: dir, request: { stream: false }, loop: { idleRounds: 1 } })
         const seen: string[] = []
@@ -171,7 +174,7 @@ describe('工具执行', () => {
     })
 
     test('parallelTools: false 按调用顺序逐个「审一个、跑一个」，前一个跑完才审下一个', async () => {
-        const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(150); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
+        const dir = await tools({ 'slow.ts': tool('slow', 'await new Promise(r => setTimeout(r, 150)); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
         const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'fast', id: 'f' }] }, { text: '完' }])
         const agent = Agent.create({ model, tools: dir, request: { stream: false }, parallelTools: false, loop: { idleRounds: 1 } })
         const order: string[] = []
@@ -187,7 +190,7 @@ describe('工具执行', () => {
     test('parallelTools: false 时：前面被拒不影响后面照常执行；中途 stop() 不再审批和启动后续工具，已拒绝的保持拒绝', async () => {
         const ran: string[] = []
         const a = { name: 'a', description: 'a', parameters: { type: 'object' as const, properties: {} }, run: () => { ran.push('a'); return 'A' } }
-        const b = { name: 'b', description: 'b', parameters: { type: 'object' as const, properties: {} }, run: async () => { ran.push('b'); await Bun.sleep(500); return 'B' } }
+        const b = { name: 'b', description: 'b', parameters: { type: 'object' as const, properties: {} }, run: async () => { ran.push('b'); await sleep(500); return 'B' } }
         const c = { name: 'c', description: 'c', parameters: { type: 'object' as const, properties: {} }, run: () => { ran.push('c'); return 'C' } }
         const { model } = script([{ calls: [{ name: 'a', id: 'a1' }, { name: 'b', id: 'b1' }, { name: 'c', id: 'c1' }] }])
         const agent = Agent.create({ model, tools: [a, b, c], request: { stream: false }, parallelTools: false, loop: { idleRounds: 1 } })
@@ -210,7 +213,7 @@ describe('工具执行', () => {
     })
 
     test('agent.config.parallelTools 改了下一轮立即生效', async () => {
-        const dir = await tools({ 'slow.ts': tool('slow', 'await Bun.sleep(150); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
+        const dir = await tools({ 'slow.ts': tool('slow', 'await new Promise(r => setTimeout(r, 150)); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
         const { model } = script([
             { calls: [{ name: 'slow', id: 's1' }, { name: 'fast', id: 'f1' }] },
             { calls: [{ name: 'slow', id: 's2' }, { name: 'fast', id: 'f2' }] },
@@ -392,7 +395,15 @@ describe('压缩与估算', () => {
         }
         for (const protocol of ['chat', 'anthropic'] as const) {
             const bodies: any[] = []
-            const server = Bun.serve({ port: 0, async fetch(request) { bodies.push(await request.json()); return replies[protocol]!() } })
+            const server = createServer(async (req, res) => {
+                const chunks: Buffer[] = []
+                for await (const c of req) chunks.push(c)
+                bodies.push(JSON.parse(Buffer.concat(chunks).toString() || 'null'))
+                const response = replies[protocol]!()
+                res.setHeader('content-type', response.headers.get('content-type') ?? 'text/event-stream')
+                res.end(await response.text())
+            })
+            await new Promise<void>(resolve => server.listen(0, resolve))
             try {
                 const history: Message[] = [
                     { id: 'u1', role: 'user', content: '开始' },
@@ -401,7 +412,7 @@ describe('压缩与估算', () => {
                     { id: 'a2', role: 'assistant', content: [{ type: 'text', text: '好了' }] },
                 ]
                 const events: any[] = []
-                const agent = Agent.create({ model: 'm', baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'k', protocol, history, loop: { idleRounds: 1 }, maxContextTokens: 400, compact: { threshold: 0.5 } })
+                const agent = Agent.create({ model: 'm', baseURL: `http://127.0.0.1:${(server.address() as any).port}/v1`, apiKey: 'k', protocol, history, loop: { idleRounds: 1 }, maxContextTokens: 400, compact: { threshold: 0.5 } })
                 await agent.send('x', { onEvent: event => events.push(event) })
                 expect(events.filter(event => event.type === 'compact-end').map(event => event.reason), protocol).toContain('auto')
                 const compact = bodies.find(body => JSON.stringify(body).includes('很长的工具输出'))   // 前面一段轮到工具结果时，原文要进压缩请求
@@ -415,7 +426,7 @@ describe('压缩与估算', () => {
                     expect(JSON.stringify(content), protocol).toContain('很长的工具输出')
                     expect(JSON.stringify(content), protocol).not.toContain('[工具结果已省略]')
                 }
-            } finally { server.stop(true) }
+            } finally { server.closeAllConnections(); server.close() }
         }
     })
 
@@ -551,10 +562,10 @@ describe('回调与诊断', () => {
         const order: string[] = []
         const answer = await agent.send('hi', {
             onEvent: async event => {
-                if (event.type === 'message') { await Bun.sleep(50); order.push(`message:${event.message.role}`) }
+                if (event.type === 'message') { await sleep(50); order.push(`message:${event.message.role}`) }
                 if (event.type === 'tool-result') order.push('result')
-                if (event.type === 'tool-approve') { await Bun.sleep(50); order.push('run') }
-                if (event.type === 'step') { await Bun.sleep(50); order.push(`step${event.step}`) }
+                if (event.type === 'tool-approve') { await sleep(50); order.push('run') }
+                if (event.type === 'step') { await sleep(50); order.push(`step${event.step}`) }
                 throw new Error('宿主回调坏了')
             },
         })
@@ -587,7 +598,7 @@ describe('回调与诊断', () => {
         model.doGenerate = (options: any) => { calls.push(options); return new Promise((_, reject) => options.abortSignal?.addEventListener('abort', () => reject(options.abortSignal.reason))) }
         const agent = Agent.create({ model, request: { stream: false } })
         const first = agent.send('一').catch(e => e)
-        await Bun.sleep(20)
+        await sleep(20)
         const second = agent.send('二').catch(e => e)
         await agent.stop()
         expect((await first).kind).toBe('aborted')
@@ -677,10 +688,10 @@ describe('问模型出错写进 history', () => {
     })
 
     test('用户 stop() 不记', async () => {
-        const { model } = script([() => Bun.sleep(100).then(fail(503, '停止期间才失败'))])  // 失败落在 stop() 之后：按取消处理
+        const { model } = script([() => sleep(100).then(fail(503, '停止期间才失败'))])  // 失败落在 stop() 之后：按取消处理
         const agent = Agent.create({ model, request: { stream: false } })
         const pending = agent.send('hi').catch(error => error)
-        await Bun.sleep(20)
+        await sleep(20)
         await agent.stop()
         expect((await pending).kind).toBe('aborted')
         expect(errors(agent.history)).toEqual([])

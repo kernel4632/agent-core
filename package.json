@@ -2,7 +2,7 @@
   "name": "@kernel4632/agent-core",
   "version": "1.15.0",
   "description": "轻量的 AI Agent 核心：给它模型地址和工具对象（工具文件可用 Agent.Tool.load 读成对象、在子进程里跑），自动循环「问模型 → 执行工具 → 再问模型」。支持 OpenAI Chat / Responses、Anthropic、Gemini 四种协议，上下文压缩保留、提示词缓存，纯对话模型也能用工具。",
-  "keywords": ["agent", "ai", "llm", "tool-calling", "bun", "openai", "anthropic", "gemini", "ai-sdk"],
+  "keywords": ["agent", "ai", "llm", "tool-calling", "node", "openai", "anthropic", "gemini", "ai-sdk"],
   "license": "MIT",
   "author": "Kernyr",
   "repository": {
@@ -24,16 +24,16 @@
   },
   "files": ["dist/agent-core.js", "dist/types", "README.md", "LICENSE"],
   "engines": {
-    "bun": ">=1.4.4"
+    "node": ">=20"
   },
   "scripts": {
-    "test": "bun test",
-    "build": "bun scripts/build.ts",
-    "prepack": "bun run build",
-    "prepublishOnly": "bun test",
-    "bump": "bun scripts/bump.ts",
-    "release": "bun scripts/release.ts",
-    "check": "tsc --noEmit -p . && bun scripts/check-imports.ts",
+    "test": "node --test tests/",
+    "build": "node scripts/build.ts",
+    "prepack": "node scripts/build.ts",
+    "prepublishOnly": "node --test tests/",
+    "bump": "node scripts/bump.ts",
+    "release": "node scripts/release.ts",
+    "check": "tsc --noEmit -p . && node scripts/check-imports.ts",
     "publish:npm": "npm publish --registry=https://registry.npmjs.org --access public"
   },
   "devDependencies": {
@@ -41,11 +41,12 @@
     "@ai-sdk/google": "^4.0.139",
     "@ai-sdk/openai": "^4.0.134",
     "@ai-sdk/openai-compatible": "^3.0.105",
+    "@types/node": "^22.10.0",
     "ai": "^7.1.5",
+    "esbuild": "^0.28.2",
     "jsonrepair": "^3.15.0",
     "nanoid": "^6.0.1",
-    "zod": "4.6.7",
-    "@types/bun": "^1.4.4",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "zod": "4.6.7"
   }
 }

@@ -3,12 +3,21 @@
 stop() 立即生效（子进程被杀、不配合的内存工具不等）、只停本实例；核心里已经没有 MCP。这些用例会真的起子进程，所以单独放一个文件。
 */
 
-import { describe, expect, test } from 'bun:test'
-import { utimesSync, writeFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { describe, test as nodeTest } from 'node:test'
+import { utimesSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { createHash } from 'node:crypto'
 import { Agent } from '../index.ts'
 import type { Event, Message, Tool } from '../index.ts'
+import { expect } from './expect.ts'
 import { folder, script, tools, tool, toolNames } from './helpers.ts'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+// bun:test 风格的 test(name, fn, timeout) 映射到 node:test 的 options。
+const test = (name: string, fn: () => any, timeout?: number) => nodeTest(name, timeout !== undefined ? { timeout } : {}, fn)
 
 const results = (history: Message[]) => history.flatMap(message => message.role === 'tool' ? (message.content as any[]) : [])
 const params = { type: 'object', properties: { x: { type: 'number' } } } as const
@@ -48,7 +57,7 @@ describe('工具对象', () => {
 
     test('内存工具超时：signal 被 abort，写超时结果并带上已产出的输出，不等工具', async () => {
         let aborted = false
-        const slow: Tool = { name: 'slow', description: '慢', parameters: params, timeout: 200, async run(_args, { signal, onOutput }) { onOutput('stdout', '做了一半'); signal.addEventListener('abort', () => { aborted = true }); await Bun.sleep(3000); return '晚了' } }
+        const slow: Tool = { name: 'slow', description: '慢', parameters: params, timeout: 200, async run(_args, { signal, onOutput }) { onOutput('stdout', '做了一半'); signal.addEventListener('abort', () => { aborted = true }); await sleep(3000); return '晚了' } }
         const { model } = script([{ calls: [{ name: 'slow' }] }, { text: '好' }])
         const agent = Agent.create({ model, tools: [slow], request: { stream: false }, loop: { idleRounds: 1 } })
         const started = Date.now()
@@ -63,9 +72,9 @@ describe('工具对象', () => {
     test('核心里没有 MCP：agent 上没有 MCP 入口，包里也不再依赖 @ai-sdk/mcp', async () => {
         const agent = Agent.create({ model: script([{ text: '好' }]).model })
         expect('MCP' in agent).toBe(false)
-        const pkg = await Bun.file(join(import.meta.dir, '..', 'package.json')).json()
+        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
         expect(JSON.stringify(pkg)).not.toContain('@ai-sdk/mcp')
-        expect(await Bun.file(join(import.meta.dir, '..', 'src', 'tools', 'mcp.ts')).exists()).toBe(false)
+        expect(existsSync(join(root, 'src', 'tools', 'mcp.ts'))).toBe(false)
     })
 })
 
@@ -103,7 +112,7 @@ describe('stop()', () => {
         expect(finished).toBe(false)                                       // 工具还挂着，核心没有等它
         const length = agent.history.length
         late!()
-        await Bun.sleep(50)
+        await sleep(50)
         expect(finished).toBe(true)
         expect(agent.history.length).toBe(length)                          // 晚到的结果不进 history
         expect(events).not.toContain('tool-output')
@@ -122,7 +131,7 @@ describe('stop()', () => {
     })
 
     test('只停本实例：另一台实例的同一个工具文件照常跑完', async () => {
-        const dir = await tools({ 'nap.ts': tool('nap', 'await Bun.sleep(800); return "睡醒了"') })
+        const dir = await tools({ 'nap.ts': tool('nap', 'await new Promise(r => setTimeout(r, 800)); return "睡醒了"') })
         const a = script([{ calls: [{ name: 'nap' }] }, { text: 'A' }])
         const b = script([{ calls: [{ name: 'nap' }] }, { text: 'B' }])
         const agentA: Agent = Agent.create({ model: a.model, tools: dir, request: { stream: false }, loop: { idleRounds: 1 } })
@@ -189,8 +198,8 @@ describe('Agent.Tool.load', () => {
 describe('工具子进程细节', () => {
     test('超时：错误里带上已经输出的部分；yield 实时转给宿主；被 SIGKILL 与被取消分得开；BUN_BE_BUN 不漏给工具；工具文件也拿到 context', async () => {
         const dir = await tools({
-            'slow.ts': tool('slow', "console.log('已完成一半'); await Bun.sleep(5000)", 'timeout: 500,'),
-            'steps.ts': "export default { name: 'steps', description: 'x', parameters: { type: 'object' }, async *run() { yield '第一步'; await Bun.sleep(300); yield '第二步' } }\n",
+            'slow.ts': tool('slow', "console.log('已完成一半'); await new Promise(r => setTimeout(r, 5000))", 'timeout: 500,'),
+            'steps.ts': "export default { name: 'steps', description: 'x', parameters: { type: 'object' }, async *run() { yield '第一步'; await new Promise(r => setTimeout(r, 300)); yield '第二步' } }\n",
             'oom.ts': tool('oom', "process.kill(process.pid, 'SIGKILL')"),
             'env.ts': tool('env', "return [process.env.BUN_BE_BUN ?? 'none', process.env.AGENT_CORE_CHILD ?? 'none', process.env.AGENT_CORE_META ?? 'none'].join(',')"),
             'ctx.ts': "export default { name: 'ctx', description: 'x', parameters: { type: 'object' }, run(_args, { toolCallId, signal, onOutput }) { onOutput('stderr', '进度'); return toolCallId + ':' + signal.aborted } }\n",
@@ -218,23 +227,23 @@ describe('工具子进程细节', () => {
 describe('请求体', () => {
     test('chat：prompt_cache_key 由 providerOptions 发出；includeUsage: false 时流式请求不带 stream_options', async () => {
         const bodies: any[] = []
-        const fake = Bun.serve({
-            port: 0,
-            async fetch(request) {
-                const body = await request.json()
-                bodies.push(body)
-                const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: '1', object: 'chat.completion.chunk', created: 0, model: 'm', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
-                return new Response(chunk({ role: 'assistant', content: '好' }) + chunk({}, 'stop') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
-            },
+        const fake = createServer(async (req, res) => {
+            const chunks: Buffer[] = []
+            for await (const c of req) chunks.push(c)
+            bodies.push(JSON.parse(Buffer.concat(chunks).toString() || 'null'))
+            const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: '1', object: 'chat.completion.chunk', created: 0, model: 'm', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+            res.setHeader('content-type', 'text/event-stream')
+            res.end(chunk({ role: 'assistant', content: '好' }) + chunk({}, 'stop') + 'data: [DONE]\n\n')
         })
+        await new Promise<void>(resolve => fake.listen(0, resolve))
         try {
-            const baseURL = `http://localhost:${fake.port}/v1`
+            const baseURL = `http://localhost:${(fake.address() as any).port}/v1`
             const messages = [{ role: 'user' as const, content: 'hi' }]
             expect((await Agent.LLM.ask({ model: 'm', baseURL, apiKey: 'k', system: '系统', messages })).text).toBe('好')
             await Agent.LLM.ask({ model: 'm', baseURL, apiKey: 'k', system: '系统', messages, includeUsage: false })
-            expect(bodies[0].prompt_cache_key).toBe(`agent:${baseURL}:m:${Bun.hash('系统')}`)
+            expect(bodies[0].prompt_cache_key).toBe(`agent:${baseURL}:m:${createHash('sha256').update('系统').digest('hex').slice(0, 16)}`)
             expect(bodies[0].stream_options).toEqual({ include_usage: true })
             expect(bodies[1].stream_options).toBeUndefined()
-        } finally { fake.stop(true) }
+        } finally { fake.closeAllConnections(); fake.close() }
     })
 })
