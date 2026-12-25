@@ -41,7 +41,7 @@
     "@ai-sdk/google": "^4.0.139",
     "@ai-sdk/openai": "^4.0.134",
     "@ai-sdk/openai-compatible": "^3.0.105",
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "ai": "^7.1.5",
     "esbuild": "^0.28.2",
     "jsonrepair": "^3.15.0",
