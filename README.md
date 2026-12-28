@@ -358,7 +358,7 @@ flowchart TD
 | `message` | `message` | **会被等待**：刚写进 history 的完整消息（含真实 `id`）。`send` 的用户输入、模型回复、工具结果、错误记录、压缩总结都会来一条；与上一条相同的 error 不追加也不发。宿主可按这条在界面上展示真实消息；落盘请等 `step`（单条 assistant 可能还带着没结果的调用，那时的 history 还不能直接发给模型） |
 | `tool-result` | `result` | 工具结果。执行过的调用在它完成的那一刻就发，不等同一轮其它并发调用；没执行的（拒绝、无效、开始前取消）在结果写进 history 后发。真正执行过的带 `start` / `end`（绝对毫秒），history 的 tool-result 块里也有，耗时 = `end - start`；拒绝、无效、没开始就取消的没有 |
 | `step` | `step, reply, results` | **会被等待**：这一轮的回复和所有工具结果都已写进 history，此刻的 history 可以直接发给模型，适合落盘 |
-| `compact-start` | `reason` | 开始压缩：`'auto'`（估算到阈值）/ `'overflow'`（模型报超长）/ `'manual'` |
+| `compact-start` | `reason, tokens` | 开始压缩：`'auto'`（估算到阈值）/ `'overflow'`（模型报超长）/ `'manual'`；`tokens` 是触发压缩那一刻的估算输入 token（和压缩判定同源、含工具表；手动压缩是压缩前的估算），宿主弹条直接显示它 |
 | `compact-end` | `reason, summary, before, after, budget, compactThreshold, ratio, ratioSource, chars, media, usage` | 压缩完成，总结已写进 history；其余是压缩前的估算诊断 |
 | `warning` | `message` | 不合格的工具对象（含坏工具文件）、工具重名、history 里有发不出去的消息（system / 未知 role / 没有 content）等 |
 

@@ -89,7 +89,7 @@ export async function run(state: State, callbacks: Callbacks = {}): Promise<Answ
             const overflow = tail?.role === 'error' && (tail.request as { kind?: string } | undefined)?.kind === 'overflow'
             if (built.over || overflow) {
                 try {
-                    add(usage, (await compact(state, callbacks, overflow ? 'overflow' : 'auto')).usage)
+                    add(usage, (await compact(state, callbacks, overflow ? 'overflow' : 'auto', built.tokens)).usage) // built.tokens：触发判定用的同一个数，compact-start 带上它（#57）
                 } catch { if (signal.aborted) throw cancelled() }   // 压缩请求出错：错误已记进 history。这一轮结束，回到开头。
                 continue
             }

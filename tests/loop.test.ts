@@ -380,6 +380,21 @@ describe('压缩与估算', () => {
         expect(prompt).toContain('下一步')                                   // 没被这一段盖住的后面原文仍保留
     })
 
+    test('compact-start 带触发那轮的估算：和压缩判定同源、含工具表（#57）', async () => {
+        const { model } = script([{ text: '这是总结' }, { text: '继续干活' }])
+        const history: Message[] = [{ id: 'u0', role: 'user', content: '很长的开场'.repeat(1000) }, { id: 'a0', role: 'assistant', content: [{ type: 'text', text: '好' }] }]
+        const big: Tool = { name: 'search', description: '搜索'.repeat(100), parameters: { type: 'object', properties: { q: { type: 'string' } } }, run: async () => '好' }
+        const events: any[] = []
+        const agent = Agent.create({ model, history, tools: [big], request: { stream: false }, maxContextTokens: 1000 })
+        await agent.send('下一步', { onEvent: event => events.push(event) })
+        const start = events.find(event => event.type === 'compact-start')
+        const end = events.find(event => event.type === 'compact-end')
+        // 触发判定用的是含工具表的 built.tokens；compact-end 的 before 是空工具表的估算。
+        // 两次 build 只差工具表：description 200 字符 × 默认比例 0.6，差值至少 120 token。
+        expect(start.tokens).toBeGreaterThan(end.before)
+        expect(start.tokens - end.before).toBeGreaterThanOrEqual(120)
+    })
+
     test('压缩请求保留工具结果原文：chat 请求体里每条 tool 消息都有 content，anthropic 压缩不抛错（#38）', async () => {
         const chatReply = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: '1', object: 'chat.completion.chunk', created: 0, model: 'm', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
         const anthropicEvent = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`
@@ -435,7 +450,8 @@ describe('压缩与估算', () => {
         const agent = Agent.create({ model, history: [{ id: 'u', role: 'user', content: '你好' }] })   // 默认流式
         const events: any[] = []
         expect(await agent.compact({ onEvent: event => { events.push(event) } })).toBe('总结')
-        expect(events[0]).toEqual({ type: 'compact-start', reason: 'manual' })
+        expect(events[0]).toMatchObject({ type: 'compact-start', reason: 'manual' })
+        expect(events[0].tokens).toBe(events.at(-1).before)   // 手动压缩：compact-start 带的是压缩前 build 的估算，和 compact-end 的 before 同源
         const end = events.findLastIndex(event => event.type === 'request-end')
         const inner = events.slice(1, end + 1)
         expect(inner.every(event => event.compact === true)).toBe(true)

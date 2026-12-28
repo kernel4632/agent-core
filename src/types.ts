@@ -277,7 +277,7 @@ export type Event =
     | { type: 'message'; message: Message }                                                       // 会被等待：刚写进 history 的完整消息（含真实 id）；重复的 error 不发
     | { type: 'tool-result'; result: ToolResult }                                                 // 工具结果：执行过的在它完成那一刻发，不等同一轮其它并发调用；没执行的在结果写进 history 后发
     | { type: 'step'; step: number; reply: Reply; results: ToolResult[] }                         // 会被等待：这一轮已写进 history，宿主可在这里安全持久化
-    | { type: 'compact-start'; reason: CompactReason }                                            // 开始压缩
+    | { type: 'compact-start'; reason: CompactReason; tokens: number }                            // 开始压缩：tokens 是触发那一刻的估算输入 token（loop 触发时和压缩判定用的是同一个数），宿主弹条直接显示，不用读滞后的 before-ask 采样
     | ({ type: 'compact-end' } & CompactInfo)                                                     // 压缩完成：总结已写进 history
     | { type: 'warning'; message: string }                                                        // 坏工具（含坏工具文件）、重名工具被跳过，history 里有发不出去的消息等
 

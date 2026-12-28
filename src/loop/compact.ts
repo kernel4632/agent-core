@@ -2,8 +2,8 @@
 compact：整个项目唯一的压缩入口。只负责压缩，不判断要不要压。
 
 调用示例：
-    const { summary, usage } = await compact(state, callbacks, 'auto')   // loop/run：估算到阈值
-    const { summary } = await compact(state, callbacks, 'manual')        // agent.compact()：宿主点"压缩"
+    const { summary, usage } = await compact(state, callbacks, 'auto', built.tokens)   // loop/run：估算到阈值，带上触发那轮的估算
+    const { summary } = await compact(state, callbacks, 'manual')                      // agent.compact()：宿主点"压缩"（tokens 省略）
 
 config.compact.fn 是可选的压缩函数 (history, { signal }) => 要追加的消息。
 不设则走内置总结压缩：只取当前上下文最前面一段，问压缩模型写一段 role:'compact' 总结。
@@ -14,6 +14,8 @@ config.compact.fn 是可选的压缩函数 (history, { signal }) => 要追加的
 请求参数沿用 config.request，但不带 maxTokens（避免思考模型把额度花光、总结被截断）和 textTools（压缩请求没有工具）。
 
 reason：'manual' 宿主点压缩；'auto' 估算到阈值；'overflow' 模型报上下文超长。
+tokens（可选）：compact-start 事件带的估算输入 token。loop 触发时传判定用的 built.tokens（含工具表，同一个数）；
+省略（手动压缩）就用压缩前 build 的估算。宿主弹条显示"触发压缩时的估算"直接读它（#57）。
 导入：context/build、model/ask、history、utils。全部向下。
 */
 
@@ -111,12 +113,12 @@ async function summarize(state: State, callbacks: Callbacks, signal?: AbortSigna
 }
 
 /*
-compact：发 compact-start，调用自定义或内置压缩，把返回的消息追加进 history，再发 compact-end。
+compact：发 compact-start（带触发那轮的估算），调用自定义或内置压缩，把返回的消息追加进 history，再发 compact-end。
 */
-export async function compact(state: State, callbacks: Callbacks = {}, reason: CompactReason = 'manual'): Promise<{ summary: string; usage: Usage }> {
+export async function compact(state: State, callbacks: Callbacks = {}, reason: CompactReason = 'manual', tokens?: number): Promise<{ summary: string; usage: Usage }> {
     const signal = state.internal.controller?.signal
     const before = build(state, {}, callbacks.onEvent)
-    void tell(callbacks.onEvent, { type: 'compact-start', reason })
+    void tell(callbacks.onEvent, { type: 'compact-start', reason, tokens: tokens ?? before.tokens })
     const fn = state.config.compact?.fn
     const custom = typeof fn === 'function' ? await fn(state.history, { signal }) : undefined
     const produced = custom !== undefined ? { messages: Array.isArray(custom) ? custom : [], usage: empty() } : await summarize(state, callbacks, signal)
