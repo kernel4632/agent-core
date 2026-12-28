@@ -43,6 +43,7 @@
 - **导入只往下指：** `agent > loop > {context, model, tools} > history > utils > types`。同层能力模块（context / model / tools）互不导入，
   不允许循环导入。`npm run check` 里的 `scripts/check-imports.ts` 负责检查。
 - **核心只认工具对象** `{ name, description, parameters, run(args, { signal, toolCallId, onOutput }), timeout?, toModelOutput? }`。
+  `parameters` 收 JSON Schema 或 zod schema（zod 的在 verify 时转成 JSON Schema 喂模型；`Agent.Tool.define` 让 `run` 的参数类型从 zod 推导）。
   工具从哪来（内存、文件、MCP）核心不管：读文件的 `Agent.Tool.load` 挂在 `Agent` 上，和 `Agent.LLM.ask` 一样独立于任何实例，loop 不导入它；MCP 由宿主自己包成工具对象，不进核心。
   插件、技能、渲染、开关同样是宿主的概念。工具子进程一律用 `process.execPath` 启动，不写死 `bun`。
 - **`stop()` 立即生效、不等工具。** 每次 `run` 拿到一个 `AbortSignal`，核心让 `run` 和 abort / 超时赛跑，先到先算，晚到的结果丢掉；

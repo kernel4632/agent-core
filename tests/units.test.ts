@@ -12,7 +12,8 @@ import { build } from '../src/context/build.ts'
 import { append, turns, unanswered } from '../src/history.ts'
 import { parse } from '../src/model/text-tools/parse.ts'
 import { describe as describeTools } from '../src/model/text-tools/describe.ts'
-import { shape } from '../src/tools/shape.ts'
+import { shape, verify, define } from '../src/tools/shape.ts'
+import { z } from 'zod'
 import { calibrate, current, estimate } from '../src/utils/tokens.ts'
 import { decide } from '../src/loop/decide.ts'
 import { classify, tell } from '../src/utils/errors.ts'
@@ -257,6 +258,26 @@ describe('tools/shape', () => {
         expect(json.output.type).toBe('text')                                                   // json 截断后只能是文字
         const content = await shape({ type: 'content', value: [{ type: 'text', text: 'y'.repeat(200) }] }, { limit: 50 })
         expect(String((content.output.value as any[])[0].text)).toContain('省略')
+    })
+
+    test('verify 收 zod parameters：当场转成 draft-7 JSON Schema；JSON Schema 原样；根不是 object 的挡下（#55）', () => {
+        const search = verify({ name: 'search', description: '搜索', parameters: z.object({ q: z.string(), n: z.number().optional() }), run: async () => 1 })
+        expect(search.parameters).toMatchObject({ type: 'object', properties: { q: { type: 'string' }, n: { type: 'number' } }, required: ['q'] })
+        expect((search.parameters as any)._zod).toBeUndefined()                          // 快照是纯 JSON Schema，没有 zod 内部结构
+        const plain = verify({ name: 'p', description: 'd', parameters: { type: 'object', properties: { x: { type: 'string' } } }, run: async () => 1 })
+        expect(plain.parameters).toMatchObject({ type: 'object' })
+        expect(() => verify({ name: 's', description: 'd', parameters: z.string(), run: async () => 1 })).toThrow(/根必须是 object/)
+        expect(() => verify({ name: 'b', description: 'd', parameters: { type: 'string' }, run: async () => 1 })).toThrow(/JSON Schema/)
+        expect(() => verify({ name: 'm', description: 'd', parameters: z.map(z.string(), z.number()), run: async () => 1 })).toThrow(/转不成 JSON Schema/)
+    })
+
+    test('define 恒等包装：对象原样返回；run 的参数类型从 zod 推导（推导本身由 tsc 验证）', async () => {
+        const search = define({
+            name: 'search', description: '搜索', parameters: z.object({ q: z.string() }),
+            run: async (args) => { const inferred: { q: string } = args; return inferred.q.toUpperCase() },   // args 推导成 { q: string }：推歪了这里编译就不过
+        })
+        expect(define(search)).toBe(search)
+        expect(await search.run({ q: 'ab' }, { signal: new AbortController().signal, toolCallId: 'c', onOutput: () => {} })).toBe('AB')
     })
 })
 

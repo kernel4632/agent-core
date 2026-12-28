@@ -11,7 +11,7 @@ export type { FileTool } from './src/tools/load.ts'
 export type {
     Config, CreateOptions, Input, Answer, Reason, Usage, Callbacks, Event, RequestError, Stopped,
     Message, AssistantMessage, CompactMessage, ErrorMessage, RequestRecord, Draft, Role,
-    Tool, ToolContext, ToolCall, ToolResult,
+    Tool, ToolContext, ToolCall, ToolResult, ToolParameters, ToolArgs,
     AskRequest, Reply, RetryOptions, RetryFilter, ErrorKind,
     Protocol, ModelInput, MediaSwitch, ReasoningMode, CompactModel, CacheOption,
     LoopOptions, RequestOptions, CompactOptions, CompactFn, CompactOutput, ToolApproveEvent, BeforeAskEvent,

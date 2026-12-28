@@ -49,6 +49,7 @@ flowchart TD
 内部状态（取消器、当前运行、警告去重）是私有字段，模块里没有任何全局可变状态，多个实例完全隔离。
 
 **② 核心只认工具对象。** `tools` 是工具对象数组：`{ name, description, parameters, run(args, { signal, toolCallId, onOutput }), timeout?, toModelOutput? }`。
+`parameters` 可以直接写 JSON Schema，也可以写 zod schema（核心转成 JSON Schema 喂模型，`run` 的参数类型也从 zod 推导）。
 工具从哪来核心一概不管：内存里直接写、`Agent.Tool.load` 读文件、宿主自己把 MCP 服务器的工具包成对象，都是一样的对象。
 每一轮请求前现读每个对象的 `name` / `description` / `parameters`，所以对象变了、数组增删了，下一轮就生效。
 插件、技能、开关、MCP 连接这些概念属于宿主，核心不知道它们是什么。
@@ -191,7 +192,7 @@ flowchart TD
 {
     name: string,                    // 工具名（同一轮里重名的，后出现的被跳过并警告）
     description: string,
-    parameters: JSONSchema,          // 只收 JSON Schema，顶层必须是 type: 'object'
+    parameters: JSONSchema | z.ZodType,  // JSON Schema（顶层必须是 type: 'object'）或 zod schema（当场转成 JSON Schema 喂模型）
     run(args, { signal, toolCallId, onOutput }) { ... },  // 可以是 async
     toModelOutput?({ output, input, toolCallId }) { ... },  // 可选：把结果改写成给模型看的输出块（与 AI SDK 同签名）
     timeout?: number,                // 可选：单次执行超时（毫秒）
@@ -199,6 +200,8 @@ flowchart TD
 ```
 
 - **每轮现读、每轮校验。** `name` / `description` / `parameters` 可以是 getter；不合格的对象（缺字段、getter 抛错）被跳过，发一条 `warning`（同一条只发一次）。
+- **parameters 用 zod 写（可选）：** 装了 zod 的工具可以直接写 `z.object({ q: z.string() })`，核心转成 JSON Schema 再喂模型（对模型侧没有区别）；
+  用 `Agent.Tool.define` 包一层，`run` 的参数类型就自动从 zod 推导（不再是 `any`）。不用 zod 的工具照旧写 JSON Schema。
 - **返回值：** 字符串或可 JSON 化的值都行；`{ stop: true, ... }` 让循环结束（reason 为 `tool-stop`）。默认不截断；设了 `maxToolOutput` 时，
   超长的文字（含 `content` 里的文字块）保留开头 70%、结尾 30%，中间注明省略了多少字符并提示模型缩小范围重新获取。
   返回成形块（`{ type: 'text' | 'json' | 'content' | ... }`）但形状不对时，模型收到一条说明哪里不对的错误结果。

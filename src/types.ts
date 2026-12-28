@@ -2,7 +2,7 @@
 共享类型：整个 src/ 只有这一份类型定义，这里不写任何逻辑、不导入任何本项目文件。
 
 为什么单独成文件：类型如果放在 agent.ts，loop / context 为了拿 State 就得反过来导入 agent，
-破坏"依赖只往下指"的规则。所以所有文件都 `import type` 这里，它自己只引用 AI SDK 的类型。
+破坏"依赖只往下指"的规则。所以所有文件都 `import type` 这里，它自己只引用 AI SDK 和 zod 的类型。
 
 分组：
 1. 配置（Config 及其子项）——宿主随时可改，下一轮生效；
@@ -14,6 +14,7 @@
 */
 
 import type { AssistantModelMessage, LanguageModel, ModelMessage, UserContent, JSONSchema7 } from 'ai'
+import type { z } from 'zod'
 
 // ---------- 1. 配置 ----------
 
@@ -129,14 +130,22 @@ export type Draft = Message extends infer M ? (M extends Message ? Omit<M, 'id'>
 
 // ---------- 3. 工具 ----------
 
+// 工具参数：JSON Schema 直接写，也可以写 zod schema——核心在 verify 时把 zod 转成 JSON Schema（draft-7）喂模型，
+// 对模型侧没有区别。不用 / 没装 zod 的工具照旧写 JSON Schema。
+export type ToolParameters = JSONSchema7 | z.ZodType
+
+// run 收到的参数：具体的 zod schema 能推导出具体类型（Agent.Tool.define 或 Tool<具体 schema>）；JSON Schema 推不出来，就是 any。
+// zod 4.6.7 的 ZodObject 用条件推断 Output 只会得到 unknown，z.infer（即 _output 索引）才推得出具体形状。
+export type ToolArgs<Parameters extends ToolParameters> = Parameters extends z.ZodType ? z.infer<Parameters> : any
+
 // 工具对象：核心只认这一种工具。来源（内存里直接写、Agent.Tool.load 读文件、宿主自己接的 MCP）核心一概不管。
 // 每轮请求前现读 name / description / parameters（可以是 getter），所以对象的内容变了下一轮就生效。
 // 工具文件的默认导出也是这个形状：零依赖（不依赖 agent-core）的纯定义，一个文件一个工具。
-export interface Tool {
+export interface Tool<Parameters extends ToolParameters = ToolParameters> {
     name: string
     description: string
-    parameters: JSONSchema7                                   // 只收 JSON Schema
-    run: (args: any, context: ToolContext) => unknown         // 可以是 async 函数或生成器（生成器只在工具文件里支持）
+    parameters: Parameters                                    // JSON Schema 或 zod schema（zod 的转成 JSON Schema 喂模型）
+    run: (args: ToolArgs<Parameters>, context: ToolContext) => unknown // 可以是 async 函数或生成器（生成器只在工具文件里支持）
     toModelOutput?: (options: { output: unknown; input: unknown; toolCallId: string }) => unknown // 可选：把结果改写成给模型看的输出块（与 AI SDK 同签名）
     timeout?: number                                          // 可选：单次执行超时（毫秒）
 }
@@ -173,7 +182,7 @@ export interface AskRequest {
     protocol?: Protocol
     system?: string
     messages: ModelMessage[]
-    tools?: Record<string, { description: string; parameters: JSONSchema7 }>
+    tools?: Record<string, { description: string; parameters: ToolParameters }> // JSON Schema 或 zod schema；zod 的在 ask 里当场转成 JSON Schema
     textTools?: boolean
     reasoning?: ReasoningMode                                 // 默认 'strip'：发送前摘掉 messages 里的思考块
     includeUsage?: boolean                                    // chat 协议是否请求流式 usage，默认 true

@@ -31,6 +31,7 @@ import type { AskRequest, Event, Reply, RequestRecord, ToolCall, Usage } from '.
 import { configure } from './configure.ts'
 import { describe, render } from './text-tools/describe.ts'
 import { parse } from './text-tools/parse.ts'
+import { schema } from '../utils/schema.ts'
 import { retry } from '../utils/retry.ts'
 import { classify, explain, tell } from '../utils/errors.ts'
 
@@ -55,7 +56,9 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             stream = request.stream ?? true
             model = typeof request.model === 'string' ? request.model : (request.model as { modelId?: string }).modelId ?? ''
             // --- 2. 文字工具：说明书进 system，历史工具记录改写成文字，不发原生 tools ---
-            spec = request.textTools ? describe(request.tools) : null
+            // 参数统一过一遍 schema()：zod 写的当场转成 JSON Schema，JSON Schema 原样。说明书（describe）和原生工具定义都吃转换后的。
+            const table = request.tools ? Object.fromEntries(Object.entries(request.tools).map(([name, one]) => [name, { description: one.description, parameters: schema(one.parameters) }])) : undefined
+            spec = request.textTools ? describe(table) : null
             const system = spec ? [request.system, spec.instructions].filter(Boolean).join('\n\n') : request.system
             // 思考块回传开关：默认摘掉（多数供应商不收），被摘空的 assistant 消息整条丢掉；'send' 原样发回。
             const outgoing = request.reasoning === 'send' ? request.messages : request.messages.flatMap(message => {
@@ -65,8 +68,8 @@ export async function ask(source: AskRequest | (() => AskRequest), onEvent?: (ev
             })
             const messages = spec ? render(outgoing) : outgoing
             // 原生工具只给 schema 不给 execute：AI SDK 只会返回调用，执行由 loop 负责（调工具对象的 run）。
-            const tools = !spec && request.tools && Object.keys(request.tools).length
-                ? Object.fromEntries(Object.entries(request.tools).map(([name, one]) => [name, tool({ description: one.description, inputSchema: jsonSchema(one.parameters as any) })]))
+            const tools = !spec && table && Object.keys(table).length
+                ? Object.fromEntries(Object.entries(table).map(([name, one]) => [name, tool({ description: one.description, inputSchema: jsonSchema(one.parameters as any) })]))
                 : undefined
 
             let got: any                                                          // 这一次尝试收到的回复：流式、非流式都放这里，收完后统一判断是不是空回复。

@@ -12,6 +12,8 @@ import type { Message, Tool } from '../index.ts'
 import { MockLanguageModelV4 } from 'ai/test'
 import { expect } from './expect.ts'
 import { script, tools, tool, toolNames } from './helpers.ts'
+import { define } from '../src/tools/shape.ts'
+import { z } from 'zod'
 
 // history 里所有工具结果，按出现顺序。
 const results = (history: Message[]) => history.flatMap(message => message.role === 'tool' ? (message.content as any[]) : [])
@@ -153,6 +155,19 @@ describe('宿主改状态，下一轮生效', () => {
 })
 
 describe('工具执行', () => {
+    test('zod parameters 的工具：发给模型的是转好的 JSON Schema，run 收到调用参数（#55）', async () => {
+        const { model, calls } = script([{ calls: [{ name: 'search', input: { q: '你好' } }] }, { text: '完' }])
+        const search = define({ name: 'search', description: '搜索', parameters: z.object({ q: z.string() }), run: async (args) => `结果:${args.q}` })
+        const agent = Agent.create({ model, tools: [search], request: { stream: false }, loop: { idleRounds: 1 } })
+        const answer = await agent.send('查一下')
+        expect(answer.text).toBe('完')
+        const sent = JSON.stringify(calls[0].tools)
+        expect(sent).toContain('"type":"object"')                          // 发给模型的是转好的 draft-7 JSON Schema
+        expect(sent).toContain('"q"')
+        expect(sent).not.toContain('_zod')                                  // 没有 zod 内部结构混进请求
+        expect(results(agent.history)[0].output).toMatchObject({ type: 'text', value: '结果:你好' })
+    })
+
     test('一轮多个调用全部并行，结果按调用顺序写回', async () => {
         const dir = await tools({ 'slow.ts': tool('slow', 'await new Promise(r => setTimeout(r, 400)); return "慢"'), 'fast.ts': tool('fast', 'return "快"') })
         const { model } = script([{ calls: [{ name: 'slow', id: 's' }, { name: 'fast', id: 'f' }, { name: 'slow', id: 's2' }] }, { text: '完' }])
@@ -542,6 +557,15 @@ describe('Agent.LLM.ask', () => {
         expect(reply.text).toBe('直接回答')
         expect(reply.toolCalls).toEqual([])
         expect(reply.usage.inputTokens).toBe(100)
+    })
+
+    test('Agent.LLM.ask 的 tools 也收 zod parameters：当场转成 JSON Schema 再发（#55）', async () => {
+        const { model, calls } = script([{ text: '好' }])
+        await Agent.LLM.ask({ model, messages: [{ role: 'user', content: 'hi' }], stream: false, tools: { search: { description: '搜索', parameters: z.object({ q: z.string() }) } } })
+        const sent = JSON.stringify(calls[0].tools)
+        expect(sent).toContain('"type":"object"')
+        expect(sent).toContain('"q"')
+        expect(sent).not.toContain('_zod')
     })
 
     test('Reply.reasoning：流式与非流式都给思考全文，和推送过的片段一致；没有思考是空串；文字工具模式同样带上', async () => {

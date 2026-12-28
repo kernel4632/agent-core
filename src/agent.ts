@@ -18,7 +18,7 @@ Agent：唯一的状态持有者。宿主能直接读写的状态都是实例上
 私有状态（#internal，不对外）：当前运行的取消器、当前运行、警告去重。
 每个实例完全隔离，不共享任何可变状态；一个实例就是一段对话，核心里没有"会话"概念，要多段对话就 create 多个实例。
 
-导入：loop/run（run）、loop/compact（compact）、history（record）、model/ask（挂到 Agent.LLM）、tools/load（挂到 Agent.Tool）、utils/errors（cancelled）。
+导入：loop/run（run）、loop/compact（compact）、history（record）、model/ask（挂到 Agent.LLM）、tools/load（挂到 Agent.Tool.load）、tools/shape（define 挂到 Agent.Tool.define）、utils/errors（cancelled）。
 */
 
 import { nanoid } from 'nanoid'
@@ -28,13 +28,15 @@ import { compact } from './loop/compact.ts'
 import { record } from './history.ts'
 import { ask } from './model/ask.ts'
 import { load } from './tools/load.ts'
+import { define } from './tools/shape.ts'
 import { cancelled } from './utils/errors.ts'
 
 export class Agent {
     // 问模型的公开封装：Agent.LLM.ask(request, onEvent)，独立于任何实例。
     static readonly LLM = { ask }
-    // 读工具文件的辅助函数：Agent.Tool.load(paths)，独立于任何实例；loop 不导入它。
-    static readonly Tool = { load }
+    // 工具对象的辅助函数：Agent.Tool.load(paths) 读工具文件、Agent.Tool.define(...) 让 TS 从 zod parameters 推导 run 的参数类型；
+    // 都独立于任何实例，loop 不导入它们。
+    static readonly Tool = { load, define }
 
     id: string                          // 实例 id：给宿主区分自己建的多个 Agent（例如持久化时当文件名），核心不使用
     config: Config                      // 活配置：每轮现读
