@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises'
 import { expect } from './expect.ts'
 import type { Message, State } from '../src/types.ts'
 import { build } from '../src/context/build.ts'
-import { append, turns, unanswered } from '../src/history.ts'
+import { append, record, turns, unanswered } from '../src/history.ts'
 import { parse } from '../src/model/text-tools/parse.ts'
 import { describe as describeTools } from '../src/model/text-tools/describe.ts'
 import { shape, verify, define } from '../src/tools/shape.ts'
@@ -188,6 +188,30 @@ describe('history', () => {
         expect(() => append(history, { role: 'user', content: '  ' })).toThrow()
         expect(() => append(history, { role: 'system', content: 'x' } as any)).toThrow()
         expect(() => append(history, { role: 'compact', content: [] } as any)).toThrow()
+    })
+
+    test('append 净化坏消息（issue #58）：assistant 空串按空数组记，坏内容块逐个丢掉、好的留下', () => {
+        const history: Message[] = []
+        const empty = append(history, { role: 'assistant', content: '' })
+        expect(empty.content).toEqual([])                                        // 只思考没正文的回复：消息不丢，按合法的空形状记
+        expect(append(history, { role: 'assistant', content: '  ' }).content).toEqual([])
+        const mixed = append(history, { role: 'assistant', content: [{ type: 'text', text: '好' }, { type: 'text', text: 123 } as any, { type: 'file', mediaType: 999 } as any] })
+        expect(mixed.content).toEqual([{ type: 'text', text: '好' }])             // 坏块丢掉，好块留下
+        expect(history).toHaveLength(3)
+    })
+
+    test('record 接住校验失败：跳过 + warning + 返回 null，warned 去重同一条只警告一次（issue #58）', async () => {
+        const history: Message[] = []
+        const events: any[] = []
+        const warned = new Set<string>()
+        expect(await record(history, { role: 'user', content: '  ' }, event => events.push(event), warned)).toBe(null)
+        expect(history).toHaveLength(0)                                          // 没写进去
+        expect(await record(history, { role: 'user', content: '  ' }, event => events.push(event), warned)).toBe(null)
+        expect(events.filter(event => event.type === 'warning')).toHaveLength(1)  // 同一条原因只警告一次
+        expect(events[0].message).toContain('未通过校验')
+        const written = await record(history, { role: 'user', content: 'hi' }, event => events.push(event), warned)
+        expect(written?.content).toBe('hi')
+        expect(history).toHaveLength(1)
     })
 
     test('turns 按轮切分：user 一轮，assistant 连同它的多个工具结果一轮；unanswered 找出没有结果的调用', () => {

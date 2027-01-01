@@ -63,6 +63,8 @@ flowchart TD
 问模型出错（每次重试前、最终失败、上下文超长，压缩请求也一样）追加一条 `role: 'error'`：`content` 是给人看的错误描述（分类、状态码、服务端原话；厂商格式解析不了就取原始响应体里的 message），
 `request` 存 `{ kind, statusCode, model, protocol, attempt | final, compact? }`；和上一条是同一个错误（内容相同）就不重复记，用户 `stop()` 不记。
 模型回复写进 history 前去掉 AI SDK 的 `custom` 元数据块（发请求用不上），思考块、签名和各块的 `providerOptions` 原样保留。
+坏消息分级处理（issue #58）：内容块坏的逐个丢掉、好的留下；空内容的 assistant 按空数组记（只思考没正文的回复也是一条回复）；
+救不回的（user / tool / compact / error 空内容、坏 role）整条跳过、发一条 `warning`（同一条原因只发一次），循环接着跑——一条坏消息不会杀死会话。
 一次模型请求产出一条 `assistant`（纯调工具也是），上面挂着这次请求的记录；压缩请求的记录挂在它写的 `compact` 上，形状相同：
 
 ```ts
@@ -363,7 +365,7 @@ flowchart TD
 | `step` | `step, reply, results` | **会被等待**：这一轮的回复和所有工具结果都已写进 history，此刻的 history 可以直接发给模型，适合落盘 |
 | `compact-start` | `reason, tokens` | 开始压缩：`'auto'`（估算到阈值）/ `'overflow'`（模型报超长）/ `'manual'`；`tokens` 是触发压缩那一刻的估算输入 token（和压缩判定同源、含工具表；手动压缩是压缩前的估算），宿主弹条直接显示它 |
 | `compact-end` | `reason, summary, before, after, budget, compactThreshold, ratio, ratioSource, chars, media, usage` | 压缩完成，总结已写进 history；其余是压缩前的估算诊断 |
-| `warning` | `message` | 不合格的工具对象（含坏工具文件）、工具重名、history 里有发不出去的消息（system / 未知 role / 没有 content）等 |
+| `warning` | `message` | 不合格的工具对象（含坏工具文件）、工具重名、写入时校验不过被跳过的 history 消息、history 里有发不出去的消息（system / 未知 role / 没有 content）等 |
 
 **请求的生命周期：** 每个 `request-start` 后面必有一个 `request-end` 或 `request-error` 收尾（用户 `stop()` 除外：那是操作不是故障，`send` 以 `aborted` 拒绝），
 前端据此只在真的有请求时显示请求条。重试是"失败的 `request-error`（带 `retry`）→ 等待 → 新的 `request-start`（`attempt + 1`）"；

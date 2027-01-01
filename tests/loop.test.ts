@@ -868,3 +868,44 @@ describe('空回复', () => {
         expect(texty.calls.length).toBe(2)
     })
 })
+
+describe('写回与判断的容错（issue #58）', () => {
+    const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 5, text: 5, reasoning: 0 } }
+
+    test('事故复刻：assistant 回复混着坏内容块（非字符串 text），坏块丢掉、消息照写，循环不死', async () => {
+        let n = 0
+        const model = new MockLanguageModelV4({
+            doGenerate: async () => {
+                n += 1
+                // 第一轮：gemini 式的坏块回复——旧版 append 在这抛 TypeError，整个 send 当场死掉；第二轮：正常收尾。
+                return { content: n === 1 ? [{ type: 'text', text: '好' }, { type: 'text', text: 123 }] : [{ type: 'text', text: '完' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] } as any
+            },
+        })
+        const agent = Agent.create({ model, request: { stream: false }, loop: { idleRounds: 2 } })
+        const answer = await agent.send('hi')
+        expect(answer).toMatchObject({ reason: 'no-tool', text: '完', steps: 2 })     // send 正常结束，不再 reject
+        const assistants = agent.history.filter(message => message.role === 'assistant')
+        expect(assistants[0].content).toEqual([{ type: 'text', text: '好' }])          // 坏块丢掉、好块留下
+        expect(agent.history.filter(message => message.role === 'error')).toHaveLength(0)
+    })
+
+    test('第 5–8 步任何一步抛错：记一条 error、这一轮结束回到开头，send 不 reject', async () => {
+        const dir = await tools({ 'a.ts': tool('a', 'return 1') })
+        const { model } = script([{ calls: [{ name: 'a', id: '1' }] }, { text: '好' }])
+        const agent = Agent.create({ model, tools: dir, request: { stream: false }, loop: { idleRounds: 1 } })
+        // 下毒 config.loop：第一次被 decide 读到就抛（模拟写回 / 执行 / 判断炸掉），之后恢复正常。
+        let poisoned = true
+        agent.config = new Proxy({ ...agent.config }, {
+            get(target, prop, receiver) {
+                if (prop === 'loop' && poisoned) { poisoned = false; throw new TypeError('判断炸了') }
+                return Reflect.get(target, prop, receiver)
+            },
+        })
+        const answer = await agent.send('hi')
+        // 第一轮调工具照常跑完；第二轮 decide 抛错 → 记 error → 回到开头；第三轮正常结束。
+        expect(answer).toMatchObject({ reason: 'no-tool', text: '好', steps: 3 })
+        const errors = agent.history.filter(message => message.role === 'error')
+        expect(errors).toHaveLength(1)
+        expect(errors[0].content).toContain('判断炸了')
+    })
+})

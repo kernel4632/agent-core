@@ -84,7 +84,7 @@ export class Agent {
         // 先查输入再动任何状态：注定失败的调用不该把还在跑的上一次挤掉。
         if (input !== undefined && (typeof input === 'string' ? !input.trim() : !Array.isArray(input) || !input.length)) throw new TypeError('input must be a non-empty string or a non-empty content array')
         return this.#start(async () => {
-            if (input !== undefined) await record(this.history, { role: 'user', content: input }, callbacks.onEvent)
+            if (input !== undefined) await record(this.history, { role: 'user', content: input }, callbacks.onEvent, this.#internal.warned)
             return run(this.#state(), callbacks)
         })
     }

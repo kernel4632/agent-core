@@ -40,6 +40,9 @@
 - **Agent 是唯一的状态持有者。** 公开字段 `config / history / tools / contextRatio / ratios / id`，私有 `#internal`（取消器、当前运行、警告去重）。
   **模块里不允许有任何可变的顶层状态**，需要状态就放进 `#internal`、作为参数往下传。
 - **loop 是 history 唯一的写入者**；history 只增不删（压缩只追加 `role: 'compact'`）。
+  写入时校验不过的消息由 record 接住：跳过、发一条 `warning`（去重）、返回 null，不抛错（#58）；
+  坏的内容块逐个丢掉、好的留下，空内容的 assistant 按空数组记。
+  循环的第 5–8 步（写回复、执行工具、写结果、判断）任何一步抛错都记一条 error、这一轮结束回到开头，不终结 loop（#58）。
 - **导入只往下指：** `agent > loop > {context, model, tools} > history > utils > types`。同层能力模块（context / model / tools）互不导入，
   不允许循环导入。`npm run check` 里的 `scripts/check-imports.ts` 负责检查。
 - **核心只认工具对象** `{ name, description, parameters, run(args, { signal, toolCallId, onOutput }), timeout?, toModelOutput? }`。

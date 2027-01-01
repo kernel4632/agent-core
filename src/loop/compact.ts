@@ -55,7 +55,7 @@ export function relay(state: State, callbacks: Callbacks, signal: AbortSignal | 
         if (event.type === 'request-error' && !signal?.aborted) {
             const { message, ...error } = event.error
             const model = typeof state.config.model === 'string' ? state.config.model : (state.config.model as { modelId?: string }).modelId
-            void record(state.history, { role: 'error', content: message, request: { ...error, model, protocol: state.config.protocol ?? 'chat', ...(compact ? { compact } : {}), ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent)
+            void record(state.history, { role: 'error', content: message, request: { ...error, model, protocol: state.config.protocol ?? 'chat', ...(compact ? { compact } : {}), ...(event.retry ? { attempt: event.attempt } : { final: true }) } }, callbacks.onEvent, state.internal.warned)
         }
         return tell(callbacks.onEvent, compact ? { ...event, compact } as Event : event)
     }
@@ -123,7 +123,7 @@ export async function compact(state: State, callbacks: Callbacks = {}, reason: C
     const custom = typeof fn === 'function' ? await fn(state.history, { signal }) : undefined
     const produced = custom !== undefined ? { messages: Array.isArray(custom) ? custom : [], usage: empty() } : await summarize(state, callbacks, signal)
     const summary = textOf(produced.messages)
-    for (const message of produced.messages) await record(state.history, message as any, callbacks.onEvent)
+    for (const message of produced.messages) await record(state.history, message as any, callbacks.onEvent, state.internal.warned)
     const { budget, threshold: compactThreshold, ratio, ratioSource, chars, media } = before
     void tell(callbacks.onEvent, { type: 'compact-end', reason, summary, before: before.tokens, after: build(state, {}).tokens, budget, compactThreshold, ratio, ratioSource, chars, media, usage: produced.usage })
     return { summary, usage: produced.usage }
