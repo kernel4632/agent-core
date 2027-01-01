@@ -3,7 +3,7 @@
 
 version: 2
 updates:
-  - package-ecosystem: bun        # 官方支持 bun.lock（Bun >= 1.1.39），PR 会同时更新 lockfile
+  - package-ecosystem: npm        # 项目已迁移到 Node（锁文件是 package-lock.json），PR 会同时更新 package.json 和 lockfile
     directory: /
     schedule:
       interval: weekly
